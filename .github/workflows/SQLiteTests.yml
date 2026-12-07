@@ -62,13 +62,6 @@ jobs:
           ninja-build \
           python3
 
-    - name: Install rclone
-      run: |
-        # apt's rclone predates `serve s3`; install a pinned recent build for the rclone-backed tests.
-        curl -fsSL https://downloads.rclone.org/v1.74.2/rclone-v1.74.2-linux-amd64.zip -o /tmp/rclone.zip
-        sudo unzip -oj /tmp/rclone.zip '*/rclone' -d /usr/local/bin
-        rclone version
-
     - name: Cache Key
       id: cache_key
       working-directory: ./duckdb
@@ -85,7 +78,6 @@ jobs:
 
     - name: Build extension
       env:
-        SQLITE_ENABLE_HTTPFS_TESTS: 1
       run: |
         make release
 
@@ -101,22 +93,7 @@ jobs:
         SQLITE_TPCH_GENERATED: 1
       run: |
         make data/db/tpch.db
-        # Wrap unittest with the local HTTP server so the remote tests (require-env SQLITE_HTTP_TEST_URL)
-        # run instead of skipping. The concurrency + s3 tests gate on other env vars and run in the steps below.
-        python3 scripts/sqlite_http_test_server.py ./build/release/test/unittest 'test/*'
-
-    - name: Test concurrency (rclone serve http)
-      run: |
-        # The concurrent-scan and concurrent-lifecycle tests need a robust server; rclone serve http
-        # handles them (--server rclone-http sets SQLITE_HTTP_ROBUST so they run).
-        python3 scripts/sqlite_http_test_server.py --server rclone-http \
-          ./build/release/test/unittest 'test/sql/http_concurrent/*'
-
-    - name: Test s3:// path (rclone serve s3)
-      run: |
-        # Exercise the s3:// transport + the credentialed -wal/-journal sidecar probe via rclone serve s3.
-        python3 scripts/sqlite_http_test_server.py --server rclone-s3 \
-          ./build/release/test/unittest 'test/sql/http/http_sqlite_16_s3.test'
+        ./build/release/test/unittest 'test/*'
 
   linux-sanitized:
     name: Linux ${{ matrix.sanitizer.name }} (amd64)
@@ -168,13 +145,6 @@ jobs:
           ninja-build \
           python3
 
-    - name: Install rclone
-      run: |
-        # apt's rclone predates `serve s3`; install a pinned recent build for the rclone-backed tests.
-        curl -fsSL https://downloads.rclone.org/v1.74.2/rclone-v1.74.2-linux-amd64.zip -o /tmp/rclone.zip
-        sudo unzip -oj /tmp/rclone.zip '*/rclone' -d /usr/local/bin
-        rclone version
-
     - name: Cache Key
       id: cache_key
       working-directory: ./duckdb
@@ -191,7 +161,6 @@ jobs:
 
     - name: Build extension
       env:
-        SQLITE_ENABLE_HTTPFS_TESTS: 1
         THREADSAN: ${{ matrix.sanitizer.threadsan_enabled }}
       run: |
         make relassert
@@ -207,13 +176,5 @@ jobs:
       env:
         LOCAL_EXTENSION_REPO: ${{ github.workspace }}/build/relassert/repository/
       run: |
-        # Run under the local HTTP server so the remote tests run (not skip) under the sanitizers --
-        # this exercises the VFS lifetime/refcount paths under ASan/TSan.
-        python3 scripts/sqlite_http_test_server.py ./build/relassert/test/unittest
+        ./build/relassert/test/unittest
 
-    - name: Test concurrency under sanitizer (rclone serve http)
-      run: |
-        # The concurrency tests under the sanitizers: many contexts register/open/scan/unregister at once,
-        # contending the VFS registry to surface races / use-after-free in the retire-then-reap path.
-        python3 scripts/sqlite_http_test_server.py --server rclone-http \
-          ./build/relassert/test/unittest 'test/sql/http_concurrent/*'

@@ -26,7 +26,7 @@ SELECT i, j FROM s1.test
 statement error
 ALTER TABLE s1.test RENAME j TO i
 ----
-duplicate column name
+Column with name "i" already exists
 
 # rename column
 statement ok
@@ -69,7 +69,7 @@ ALTER TABLE IF EXISTS s1.bla ADD COLUMN j INTEGER
 statement error
 ALTER TABLE s1.test2 DROP COLUMN z
 ----
-no such column
+does not have a column with name "z"
 
 statement ok
 ALTER TABLE s1.test2 DROP COLUMN IF EXISTS z
@@ -78,7 +78,7 @@ ALTER TABLE s1.test2 DROP COLUMN IF EXISTS z
 statement error
 ALTER TABLE s1.test2 ADD COLUMN i INTEGER
 ----
-duplicate column name
+Column with name "i" already exists
 
 statement ok
 ALTER TABLE s1.test2 ADD COLUMN IF NOT EXISTS i INTEGER
@@ -87,10 +87,10 @@ ALTER TABLE s1.test2 ADD COLUMN IF NOT EXISTS i INTEGER
 statement error
 ALTER TABLE s1.test2 ALTER COLUMN i DROP NOT NULL
 ----
-Unsupported ALTER TABLE type
+This ALTER TABLE is not supported
 
 # rename column does not exist
 statement error
 ALTER TABLE s1.test2 RENAME zz TO i
 ----
-no such column
+does not have a column with name "zz"

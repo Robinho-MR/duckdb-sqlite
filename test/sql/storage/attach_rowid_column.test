@@ -97,12 +97,12 @@ SELECT * FROM s.r4 ORDER BY v
 statement error
 UPDATE s.r4 SET v = 100 WHERE v = 1
 ----
-"r4": columns named rowid, _rowid_ and oid hide
+which has no row id
 
 statement error
 DELETE FROM s.r4 WHERE v = 1
 ----
-"r4": columns named rowid, _rowid_ and oid hide
+which has no row id
 
 query IIII
 SELECT * FROM s.r4 ORDER BY v

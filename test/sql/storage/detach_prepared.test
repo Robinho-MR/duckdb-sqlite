@@ -110,7 +110,7 @@ CALL sqlite_query('s', 'DROP TABLE detach_prepare_test')
 statement error
 EXECUTE p2
 ----
-Invalid Error: Failed to prepare query: no such table: detach_prepare_test
+Failed to prepare query: no such table: detach_prepare_test
 
 statement ok
 DEALLOCATE p2

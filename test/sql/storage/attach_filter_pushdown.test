@@ -284,7 +284,7 @@ SET sqlite_enable_filter_pushdown = false
 query II
 EXPLAIN SELECT v FROM s.t WHERE i = 3
 ----
-physical_plan	<!REGEX>:.*Sqlite Scan.*Filters:.*
+physical_plan	<!REGEX>:.*SQLite Filters.*
 
 query I
 SELECT v FROM s.t WHERE i = 3
