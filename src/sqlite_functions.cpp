@@ -16,8 +16,12 @@ std::string TextArgument(FunctionBindInput &input, idx_t index, const char *func
 }
 
 void CheckExternalAccess(Context &context, const std::string &path) {
-	// native SQLite opens the file itself: DuckDB's file system checks the file access settings
-	context.GetFileSystem().Exists(path);
+	auto fs = context.GetFileSystem();
+	if (!fs.IsRemote(path)) {
+		// native SQLite opens a local file itself: DuckDB's file system checks the file access settings (a remote
+		// file is read through it)
+		fs.Exists(path);
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -34,7 +38,7 @@ void SQLiteScanBind(TableFunction::BindInput &input) {
 
 	SQLiteOpenOptions options;
 	options.read_only = true;
-	auto db = SQLiteDB::Open(bind.file_name, options, false);
+	auto db = SQLiteDB::Open(bind.file_name, options, false, context.GetFileSystem());
 	bind.all_varchar = AllVarcharSetting(context);
 	auto info = db.GetTableInfo(bind.table_name, db.IsUTF8(), bind.all_varchar);
 	for (auto &column : info.columns) {
@@ -279,7 +283,7 @@ void SQLiteAttachExec(TableFunction::ExecInput &input) {
 	state.finished = true;
 	SQLiteOpenOptions options;
 	options.read_only = true;
-	auto db = SQLiteDB::Open(bind.file_name, options, false);
+	auto db = SQLiteDB::Open(bind.file_name, options, false, input.GetContext().GetFileSystem());
 	auto connection = input.GetContext().ConnectInTransaction();
 	// the views are created in the default database, whatever database the caller uses
 	connection.Execute("RESET search_path").Drain();

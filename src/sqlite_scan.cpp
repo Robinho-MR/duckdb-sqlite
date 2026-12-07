@@ -119,7 +119,8 @@ void BindParameters(const SQLiteScanBindData &bind, SQLiteStatement &stmt) {
 }
 
 //! Claims the next slice of rows for a thread and prepares its statement, false if there are none left
-bool ClaimNextSlice(const SQLiteScanBindData &bind, SQLiteScanGlobal &global, SQLiteScanLocal &local) {
+bool ClaimNextSlice(Context &context, const SQLiteScanBindData &bind, SQLiteScanGlobal &global,
+                    SQLiteScanLocal &local) {
 	int64_t rowid_min = 0;
 	int64_t rowid_max = 0;
 	{
@@ -150,7 +151,7 @@ bool ClaimNextSlice(const SQLiteScanBindData &bind, SQLiteScanGlobal &global, SQ
 		if (global.transaction) {
 			local.db = &global.transaction->GetDB();
 		} else {
-			local.owned_db = SQLiteDB::Open(global.file_name, global.options, false);
+			local.owned_db = SQLiteDB::Open(global.file_name, global.options, false, context.GetFileSystem());
 			local.db = &local.owned_db;
 		}
 	}
@@ -735,7 +736,7 @@ void SQLiteScanExec(TableFunction::ExecInput &input) {
 	auto read_count = bind.mode == SQLiteScanBindData::Mode::TABLE ? global.column_ids.size() : column_count;
 	idx_t out = 0;
 	while (out == 0) {
-		if (local.done && !ClaimNextSlice(bind, global, local)) {
+		if (local.done && !ClaimNextSlice(input.GetContext(), bind, global, local)) {
 			local.finished = true;
 			break;
 		}

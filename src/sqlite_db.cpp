@@ -1,4 +1,6 @@
 #include "sqlite_db.hpp"
+#include "sqlite_pushdown.hpp"
+#include "sqlite_vfs.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -252,7 +254,35 @@ SQLiteDB SQLiteDB::Open(const std::string &path, const SQLiteOpenOptions &option
 	if (!options.synchronous.empty()) {
 		result.Execute("PRAGMA synchronous=" + options.synchronous);
 	}
+	RegisterPushdownFunctions(result.db);
 	return result;
+}
+
+SQLiteDB SQLiteDB::OpenRemote(const std::string &path, const duckdb::cxx::FileSystem &fs, bool is_shared) {
+	SQLiteDB result;
+	int flags = SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_EXRESCODE | SQLITE_OPEN_READONLY;
+	if (!is_shared) {
+		flags |= SQLITE_OPEN_NOMUTEX;
+	}
+	auto rc = SQLiteRemoteVFS::Open(fs, path, flags, &result.db);
+	if (rc != SQLITE_OK) {
+		auto detail = SQLiteRemoteVFS::LastError();
+		ThrowError(rc == SQLITE_PERM ? ErrorCode::PERMISSION : ErrorCode::IO,
+		           "Unable to open database \"" + path + "\": " + std::string(sqlite3_errstr(rc)) +
+		               (detail.empty() ? "" : ": " + detail));
+	}
+	// the temporary B-trees of sorts and materializations stay in memory: the VFS has no files to spill to
+	result.Execute("PRAGMA temp_store=MEMORY");
+	RegisterPushdownFunctions(result.db);
+	return result;
+}
+
+SQLiteDB SQLiteDB::Open(const std::string &path, const SQLiteOpenOptions &options, bool is_shared,
+                        const duckdb::cxx::FileSystem &fs) {
+	if (fs.IsRemote(path)) {
+		return OpenRemote(path, fs, is_shared);
+	}
+	return Open(path, options, is_shared);
 }
 
 bool SQLiteDB::TryPrepare(const std::string &query, SQLiteStatement &stmt) {

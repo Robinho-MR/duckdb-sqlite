@@ -34,6 +34,10 @@ public:
 	void Rollback() override;
 
 	//! The connection of the transaction, opened and begun on first use
+	//! Opens the connection of the transaction, unless it is open. A remote database is read through the file system
+	//! of the context, which can read it for as long as the connection of the context
+	void Connect(Context &context);
+	//! The connection of the transaction, opened first for a local database
 	SQLiteDB &GetDB();
 	SQLiteDatabase &GetDatabase() {
 		return database;
@@ -106,6 +110,7 @@ public:
 	void ListSchemas(SchemaListInput &input) override;
 	VirtualSchemaEntry &CreateSchema(SchemaCreateInput &input) override;
 	void DropSchema(VirtualSchemaEntry &schema, SchemaDropInput &input) override;
+	void PushdownQuery(QueryPushdownInput &input) override;
 
 	const std::string &GetName() const {
 		return name;
@@ -118,6 +123,10 @@ public:
 	}
 	bool InMemory() const {
 		return in_memory;
+	}
+	//! Whether the database is read through DuckDB's file system, e.g. over https:// (always read-only)
+	bool IsRemote() const {
+		return remote;
 	}
 	const VirtualScanFunction &GetScanFunction() const {
 		return scan_function;
@@ -140,6 +149,7 @@ private:
 	std::string path;
 	SQLiteOpenOptions options;
 	bool in_memory;
+	bool remote = false;
 	VirtualScanFunction scan_function;
 	SQLiteSchema main_schema;
 

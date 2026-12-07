@@ -131,6 +131,12 @@ public:
 public:
 	//! Opens a local SQLite database. A shared connection can be used from several threads at once.
 	static SQLiteDB Open(const std::string &path, const SQLiteOpenOptions &options, bool is_shared);
+	//! Opens a remote SQLite database (e.g. over https:// or s3://) read-only, through DuckDB's file system. A
+	//! database opened through the file system of a context can be used for as long as the connection of the context.
+	static SQLiteDB OpenRemote(const std::string &path, const duckdb::cxx::FileSystem &fs, bool is_shared);
+	//! Opens the database through `fs` when it is remote, and as a local file otherwise
+	static SQLiteDB Open(const std::string &path, const SQLiteOpenOptions &options, bool is_shared,
+	                     const duckdb::cxx::FileSystem &fs);
 
 	bool IsOpen() const {
 		return db != nullptr;

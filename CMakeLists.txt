@@ -26,7 +26,7 @@ disable_target_warnings(sqlite_scanner_sqlite3)
 
 set(SQLITE_SCANNER_EXTENSION_FILES
     src/sqlite_catalog.cpp src/sqlite_db.cpp src/sqlite_extension.cpp
-    src/sqlite_functions.cpp src/sqlite_scan.cpp
+    src/sqlite_functions.cpp src/sqlite_scan.cpp src/sqlite_vfs.cpp src/sqlite_pushdown.cpp
     $<TARGET_OBJECTS:sqlite_scanner_sqlite3>)
 
 build_static_extension_capi_unstable(sqlite_scanner ""

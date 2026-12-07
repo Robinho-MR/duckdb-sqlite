@@ -199,14 +199,11 @@ Statements without a result (e.g. DDL) return the number of changed rows. The fu
 
 ## Stable C++ API
 
-The extension is built on DuckDB's stable C++ API (`duckdb_cpp.hpp`, on top of the V2 C API): an attached SQLite database is a virtual catalog. Compared to the extension built on DuckDB's internal C++ API, it does not support:
+The extension is built on DuckDB's stable C++ API (`duckdb_cpp.hpp`, on top of the V2 C API): an attached SQLite database is a virtual catalog. Compared to the extension built on DuckDB's internal C++ API, remote pushdown (`sqlite_enable_remote_pushdown`) covers less:
 
-* remote pushdown of whole queries and statements (`sqlite_enable_remote_pushdown`) - only filters are pushed into the scans of SQLite tables
-* reading SQLite databases over HTTP(S) / S3
-* `RETURNING` in `INSERT` / `UPDATE` / `DELETE`, and generated columns in `CREATE TABLE`
-* the `preliminary_queries`, `return_changed_rows`, `suppress_output`, `clear_catalog_cache` and `modifies_database` parameters of `sqlite_query`
-* parallel scans of the tables of an attached database (they are read through its transaction; `sqlite_scan` still scans in parallel)
-* using SQLite as the metadata catalog of DuckLake
+* only queries are pushed down (`SELECT` and set operations, also when they are part of a statement), not whole `INSERT` / `UPDATE` / `DELETE` statements
+* queries with CTEs, subqueries, casts, divisions, window functions or functions other than a small set of comparisons, arithmetic, string and aggregate functions are evaluated by DuckDB, as are queries over columns whose values SQLite does not store in DuckDB's format (e.g. `DATE`)
+* a query that only reads columns of a single table, possibly with filters and a `LIMIT`, uses the regular table scan, which reads in parallel and pushes the filters into SQLite
 
 Some error messages differ, as DuckDB checks e.g. `ALTER TABLE` and `UPDATE` itself.
 
