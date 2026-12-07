@@ -1,0 +1,159 @@
+# name: test/sql/remote_pushdown/remote_pushdown_semantics.test
+# description: Test that queries pushed down into SQLite produce the results DuckDB would
+# group: [remote_pushdown]
+
+require sqlite_scanner
+
+statement ok
+SET sqlite_enable_remote_pushdown = true
+
+statement ok
+ATTACH '{TEST_DIR}/rp_semantics.db' AS s (TYPE SQLITE)
+
+# a column with a case-insensitive collation: DuckDB compares, orders and groups the strings by their bytes
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE words (w TEXT COLLATE NOCASE, n INTEGER)')
+
+statement ok
+INSERT INTO s.words VALUES ('a', 1), ('A', 2), ('b', 3), ('B', 4), (NULL, 5)
+
+query II
+EXPLAIN SELECT w, SUM(n) FROM s.words GROUP BY w ORDER BY w
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*
+
+query II
+SELECT w, SUM(n) FROM s.words GROUP BY w ORDER BY w
+----
+A	2
+B	4
+a	1
+b	3
+NULL	5
+
+query I
+SELECT COUNT(*) FROM s.words WHERE w = 'a'
+----
+1
+
+query I
+SELECT COUNT(DISTINCT w) FROM s.words
+----
+4
+
+query I
+SELECT MIN(w) || MAX(w) FROM s.words
+----
+Ab
+
+query I
+SELECT COUNT(*) FROM s.words WHERE w IN ('a', 'b')
+----
+2
+
+# NULLs come last by default, also in descending order
+query I
+SELECT n FROM s.words ORDER BY w DESC, n
+----
+3
+1
+4
+2
+5
+
+statement ok
+SET default_null_order = 'nulls_first'
+
+query I
+SELECT n FROM s.words ORDER BY w, n
+----
+5
+2
+4
+1
+3
+
+statement ok
+RESET default_null_order
+
+# integer arithmetic fails on overflow, as in DuckDB
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE big (b BIGINT)')
+
+statement ok
+INSERT INTO s.big VALUES (9223372036854775807), (9223372036854775807), (1)
+
+statement error
+SELECT MAX(b + 1) FROM s.big
+----
+<REGEX>:.*Overflow.*
+
+statement error
+SELECT MAX(b * 2) FROM s.big
+----
+<REGEX>:.*Overflow.*
+
+# the sum of BIGINTs is a HUGEINT, which does not overflow
+query II
+SELECT SUM(b), typeof(SUM(b)) FROM s.big
+----
+18446744073709551615	HUGEINT
+
+query I
+SELECT SUM(-b) FROM s.big
+----
+-18446744073709551615
+
+# booleans
+query II
+SELECT b > 5, COUNT(*) FROM s.big GROUP BY b > 5 ORDER BY 1
+----
+false	1
+true	2
+
+# an empty table aggregates to a single row
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE empty (x INTEGER)')
+
+query III
+SELECT COUNT(*), SUM(x), MAX(x) FROM s.empty
+----
+0	NULL	NULL
+
+# columns of types SQLite stores in several formats, and columns without TEXT affinity, are read by DuckDB
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE dates (d DATE, x)')
+
+statement ok
+CALL sqlite_query('s', 'INSERT INTO dates VALUES (''2024-01-02'', 1), (''2024-01-01'', 2)')
+
+query I
+SELECT MIN(d) FROM s.dates
+----
+2024-01-01
+
+query II
+EXPLAIN SELECT MIN(d) FROM s.dates
+----
+physical_plan	<!REGEX>:(?s).*Sqlite Query.*
+
+# string constants and identifiers are quoted
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE "we""ird" ("col""umn" TEXT)')
+
+statement ok
+INSERT INTO s."we""ird" VALUES ('it''s'), ('x')
+
+query I
+SELECT COUNT(*) FROM s."we""ird" WHERE "col""umn" = 'it''s'
+----
+1
+
+# sqlite_all_varchar reads every column as VARCHAR: queries are not pushed down
+statement ok
+SET sqlite_all_varchar = true
+
+query II
+EXPLAIN SELECT MAX(n) FROM s.words
+----
+physical_plan	<!REGEX>:(?s).*Sqlite Query.*

@@ -1,0 +1,80 @@
+# name: test/sql/storage/attach_sqlite_query_options.test
+# description: Test the statement options of sqlite_query
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/attach_sqlite_query_options.db' AS s (TYPE SQLITE)
+
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE t (i INTEGER)')
+
+# return_changed_rows: the statement reports its changed rows like an INSERT
+query I
+CALL sqlite_query('s', 'INSERT INTO t VALUES (1), (2), (3)', return_changed_rows := true)
+----
+3
+
+# suppress_output: the statement returns nothing, like DDL
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE u (j INTEGER)', suppress_output := true, clear_catalog_cache := true)
+
+query I
+SELECT count(*) FROM s.u
+----
+0
+
+statement error
+FROM sqlite_query('s', 'SELECT 1', column_types := ['BIGINT'], suppress_output := true)
+----
+column_types cannot be combined with suppress_output
+
+# preliminary queries run before the statement, in the same transaction
+query I
+FROM sqlite_query('s', 'INSERT INTO u SELECT i FROM v', preliminary_queries := ['CREATE TABLE v AS SELECT * FROM t'])
+----
+3
+
+# the catalog entries cached before the statement are read again
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM s.t
+----
+3
+
+statement ok
+CALL sqlite_query('s', 'ALTER TABLE t ADD COLUMN k INTEGER DEFAULT 7', clear_catalog_cache := true)
+
+query II
+SELECT i, k FROM s.t ORDER BY i
+----
+1	7
+2	7
+3	7
+
+statement ok
+COMMIT
+
+# a statement that writes fails in a read-only transaction, like any DuckDB statement
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+FROM sqlite_query('s', 'SELECT 1', modifies_database := true)
+----
+read-only
+
+statement ok
+ROLLBACK
+
+# a read-only database does not accept writes
+statement ok
+ATTACH '{TEST_DIR}/attach_sqlite_query_options.db' AS r (TYPE SQLITE, READ_ONLY)
+
+statement error
+CALL sqlite_query('r', 'DELETE FROM t', return_changed_rows := true)
+----
+read-only

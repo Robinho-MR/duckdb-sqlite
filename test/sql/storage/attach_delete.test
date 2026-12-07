@@ -62,10 +62,9 @@ DELETE FROM s1.test
 0
 
 # RETURNING statement
-statement error
+query I
 DELETE FROM s1.test RETURNING *;
 ----
-not yet supported
 
 statement ok
 INSERT INTO s1.test VALUES (1), (2), (3), (NULL);

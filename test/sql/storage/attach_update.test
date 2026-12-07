@@ -88,10 +88,11 @@ UPDATE s1.test SET j=k, j=i
 Multiple assignments to same column
 
 # RETURNING statement
-statement error
-UPDATE s1.test SET i=42 RETURNING *;
+query III rowsort
+UPDATE s1.test SET j = j + 1 WHERE j = 99 RETURNING *
 ----
-not yet supported
+2	100	992
+4	100	994
 
 # UPDATE with join on another table
 # UPDATE with subquery referring

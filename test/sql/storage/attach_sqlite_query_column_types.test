@@ -73,3 +73,9 @@ statement error
 FROM sqlite_query(s, 'SELECT id FROM missing_table', column_types := ['BIGINT'])
 ----
 no such table: missing_table
+
+# the query can depend on preliminary queries
+query I
+FROM sqlite_query(s, 'SELECT count(*) FROM t2', column_types := ['BIGINT'], preliminary_queries := ['CREATE TABLE t2 AS SELECT * FROM t'])
+----
+2

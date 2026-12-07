@@ -61,6 +61,10 @@ struct SQLiteScanBindData {
 	std::vector<SQLiteParameter> params;
 	std::vector<LogicalType> types;
 	bool modifies_database = false;
+	//! Statements executed in the transaction before the query
+	std::vector<std::string> preliminary_queries;
+	//! Whether the cached catalog entries of the transaction are dropped after the statement ran (e.g. after DDL)
+	bool clear_catalog_cache = false;
 };
 
 //! The table function of the tables of attached databases and of sqlite_scan (bound by the caller)
@@ -71,6 +75,10 @@ void SQLiteScanInitLocal(TableFunction::InitLocalInput &input);
 void SQLiteScanExec(TableFunction::ExecInput &input);
 void SQLiteScanPartitionData(TableFunction::PartitionDataInput &input);
 void SQLiteScanToString(TableFunction::ToStringInput &input);
+
+//! Reads a value of a column of a SQLite table into a vector, checking its storage class unless check_types is false
+void ReadColumnValue(Factory &factory, sqlite3_stmt *stmt, int col, SQLiteColumnKind kind, bool check_types,
+                     duckdb::cxx::Vector &vec, idx_t row);
 
 //! Reads the declared type of a column: whether all columns are read as VARCHAR (sqlite_all_varchar)
 bool AllVarcharSetting(duckdb::cxx::Context &context);

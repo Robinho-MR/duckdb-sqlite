@@ -1,0 +1,109 @@
+# name: test/sql/storage/attach_parallel_scan.test
+# description: Scans of attached tables run in parallel through connections of their own when that is safe
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+SET threads = 4
+
+statement ok
+ATTACH '{TEST_DIR}/attach_parallel_scan.db' AS s (TYPE SQLITE)
+
+statement ok
+CREATE TABLE s.big AS SELECT range AS i, range % 7 AS v FROM range(1000000)
+
+# an auto-commit scan that does not write reads through connections of its own
+query III
+SELECT count(*), sum(i), sum(v) FROM s.big
+----
+1000000	499999500000	2999997
+
+query I
+SELECT count(*) FROM s.big WHERE v = 3 AND i > 500000
+----
+71428
+
+# a statement that writes to the database reads through the connection of its transaction (other connections would
+# block its write in the rollback journal mode)
+statement ok
+INSERT INTO s.big SELECT i + 1000000, v FROM s.big WHERE i < 300000
+
+query I
+SELECT count(*) FROM s.big
+----
+1300000
+
+statement ok
+UPDATE s.big SET v = 100 WHERE i IN (SELECT i FROM s.big WHERE i % 100000 = 0)
+
+query I
+SELECT sum(v) FROM s.big WHERE v = 100
+----
+1300
+
+# a transaction that wrote sees its uncommitted changes
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM s.big WHERE i >= 1000000
+
+query I
+SELECT count(*) FROM s.big
+----
+1000000
+
+statement ok
+ROLLBACK
+
+# an explicit transaction keeps one snapshot for all its statements (WAL lets the other connection write meanwhile)
+statement ok
+DETACH s
+
+statement ok
+ATTACH '{TEST_DIR}/attach_parallel_scan.db' AS s (TYPE SQLITE, JOURNAL_MODE 'WAL')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM s.big
+----
+1300000
+
+statement ok con2
+DELETE FROM s.big WHERE i >= 1000000
+
+query I con1
+SELECT count(*) FROM s.big
+----
+1300000
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT count(*) FROM s.big
+----
+1000000
+
+# without multithreaded scans, or a single thread
+statement ok
+SET sqlite_disable_multithreaded_scans = true
+
+query I
+SELECT sum(i) FROM s.big
+----
+499999500000
+
+statement ok
+RESET sqlite_disable_multithreaded_scans
+
+statement ok
+SET threads = 1
+
+query I
+SELECT sum(i) FROM s.big
+----
+499999500000
