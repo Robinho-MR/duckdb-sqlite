@@ -40,4 +40,4 @@ ALTER TABLE s."this 'name' contains ""escaped quotes""" DROP COLUMN IF EXISTS "h
 statement error
 ALTER TABLE s."this 'name' contains ""escaped quotes""" DROP COLUMN "this 'name' contains ""escaped quotes"""
 ----
-no other columns exist
+table only has one column remaining

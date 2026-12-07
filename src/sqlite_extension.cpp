@@ -1,90 +1,52 @@
-#ifndef DUCKDB_BUILD_LOADABLE_EXTENSION
-#define DUCKDB_BUILD_LOADABLE_EXTENSION
-#endif
-#include "duckdb.hpp"
+#include "duckdb_cpp_extension.hpp"
 
-#include "sqlite_db.hpp"
-#include "sqlite_duckdb_vfs_cache.hpp"
-#include "sqlite_ducklake_profile.hpp"
-#include "sqlite_scanner.hpp"
-#include "sqlite_storage.hpp"
-#include "sqlite_scanner_extension.hpp"
+#include "sqlite_catalog.hpp"
+#include "sqlite_functions.hpp"
 
-#include "duckdb/catalog/catalog.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
-#include "duckdb/planner/extension_callback.hpp"
+using namespace duckdb::cxx;
+using namespace sqlite_scanner;
 
-using namespace duckdb;
+namespace {
 
-extern "C" {
-
-static void SetSqliteDebugQueryPrint(ClientContext &context, SetScope scope, Value &parameter) {
-	SQLiteDB::DebugSetPrintQueries(BooleanValue::Get(parameter));
+void SetPrintQueries(CustomOption::UpdateInput &input) {
+	auto value = input.GetValue();
+	SQLiteDB::SetPrintQueries(!input.IsReset() && !value.IsNull() && value.Get<bool>());
 }
 
-// Unregisters this connection's remote VFS (registered lazily on the first remote open) when
-// the connection closes, so the per-context wrapper does not outlive its ClientContext.
-class SQLiteVFSCleanupCallback : public ExtensionCallback {
-public:
-	void OnConnectionClosed(ClientContext &context) override {
-		SQLiteDuckDBCacheVFS::Unregister(context);
+void RegisterBooleanOption(Extension &extension, Factory &factory, const char *name, const char *description,
+                           bool default_value, CustomOption::UpdateCallback update = nullptr) {
+	auto option = CustomOption::Create(factory);
+	option.SetName(name)
+	    .SetType(factory.ParseType("BOOLEAN"))
+	    .SetDefaultValue(Value::Create(factory, default_value))
+	    .SetDescription(description);
+	if (update) {
+		option.SetUpdateCallback(update);
 	}
-};
-
-static void LoadInternal(ExtensionLoader &loader) {
-	SqliteScanFunction sqlite_fun;
-	loader.RegisterFunction(sqlite_fun);
-
-	SqliteAttachFunction attach_func;
-	loader.RegisterFunction(attach_func);
-
-	SQLiteQueryFunction query_func;
-	loader.RegisterFunction(query_func);
-
-	auto &db = loader.GetDatabaseInstance();
-	auto &config = DBConfig::GetConfig(db);
-	config.AddExtensionOption("sqlite_all_varchar", "Load all SQLite columns as VARCHAR columns", LogicalType::BOOLEAN,
-	                          Value::BOOLEAN(false));
-
-	config.AddExtensionOption("sqlite_debug_show_queries", "DEBUG SETTING: print all queries sent to SQLite to stdout",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), SetSqliteDebugQueryPrint);
-
-	config.AddExtensionOption("sqlite_disable_multithreaded_scans", "Make all scans over the SQLite DB to be performed using a single worker thread",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
-
-	config.AddExtensionOption("sqlite_enable_filter_pushdown", "Whether or not to use filter pushdown",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(true));
-  
-	config.AddExtensionOption(
-	    "sqlite_keep_database_open",
-	    "Keep one SQLite handle open per attached on-disk database until DETACH, so that closing a transaction's "
-	    "handle does not checkpoint and remove the WAL every time. Read when the database is attached",
-	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
-
-	config.AddExtensionOption("sqlite_enable_remote_pushdown",
-	                          "Whether or not to push down whole queries and statements into SQLite for newly "
-	                          "attached databases. Read when the database is attached",
-	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
-
-	StorageExtension::Register(config, "sqlite_scanner", make_shared_ptr<SQLiteStorageExtension>());
-	ExtensionCallback::Register(config, make_shared_ptr<SQLiteVFSCleanupCallback>());
-	SQLiteDuckLakeProfile::Register(db);
+	extension.Register(option);
 }
 
-void SqliteScannerExtension::Load(ExtensionLoader &loader) {
-	LoadInternal(loader);
-}
+} // namespace
 
-std::string SqliteScannerExtension::Version() const {
-#ifdef EXT_VERSION_SQLITE_SCANNER
-	return EXT_VERSION_SQLITE_SCANNER;
-#else
-	return "";
-#endif
-}
+DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
+	auto &factory = context.GetFactory();
 
-DUCKDB_CPP_EXTENSION_ENTRY(sqlite_scanner, loader) {
-	LoadInternal(loader);
-}
+	RegisterSQLiteFunctions(extension, factory);
+
+	RegisterBooleanOption(extension, factory, "sqlite_all_varchar", "Load all SQLite columns as VARCHAR columns",
+	                      false);
+	RegisterBooleanOption(extension, factory, "sqlite_debug_show_queries",
+	                      "DEBUG SETTING: print all queries sent to SQLite to stdout", false, SetPrintQueries);
+	RegisterBooleanOption(extension, factory, "sqlite_disable_multithreaded_scans",
+	                      "Make all scans over the SQLite DB to be performed using a single worker thread", false);
+	RegisterBooleanOption(extension, factory, "sqlite_enable_filter_pushdown", "Whether or not to use filter pushdown",
+	                      true);
+	RegisterBooleanOption(extension, factory, "sqlite_keep_database_open",
+	                      "Keep one SQLite handle open per attached on-disk database until DETACH, so that closing a "
+	                      "transaction's handle does not checkpoint and remove the WAL every time. Read when the "
+	                      "database is attached",
+	                      false);
+
+	auto catalog = VirtualCatalog::Create<SQLiteDatabase>(factory, SQLITE_CATALOG_TYPE);
+	extension.Register(catalog);
 }

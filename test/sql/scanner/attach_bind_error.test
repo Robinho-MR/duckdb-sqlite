@@ -1,5 +1,5 @@
 # name: test/sql/scanner/attach_bind_error.test
-# description: Test that sqlite_attach names the view when the scan of a table fails to bind
+# description: Test sqlite_attach with a table whose default DuckDB cannot parse
 # group: [scanner]
 
 require sqlite_scanner
@@ -14,12 +14,16 @@ CALL sqlite_query('s', 'CREATE TABLE b_bad(i INTEGER DEFAULT (1 MATCH 2))');
 statement ok
 DETACH s;
 
-statement error
+# sqlite_scan does not read the defaults of the columns, so the view is created
+statement ok
 CALL sqlite_attach('{TEST_DIR}/attach_bind_error.db');
-----
-<REGEX>:Parser Error: Failed to create view 'b_bad': .*
 
 query I
 SELECT count(*) FROM duckdb_views() WHERE view_name = 'b_bad';
+----
+1
+
+query I
+SELECT count(*) FROM b_bad
 ----
 0
