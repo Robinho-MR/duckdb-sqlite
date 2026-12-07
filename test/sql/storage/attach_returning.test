@@ -1,0 +1,55 @@
+# name: test/sql/storage/attach_returning.test
+# description: Test INSERT, UPDATE and DELETE with RETURNING on SQLite tables
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/attach_returning.db' AS s (TYPE SQLITE)
+
+# an INTEGER PRIMARY KEY column is the row id, which SQLite assigns
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE t (id INTEGER PRIMARY KEY, v VARCHAR, d DOUBLE DEFAULT 1.5)')
+
+# RETURNING reads the assigned id back
+query III
+INSERT INTO s.t (v) VALUES ('a'), ('b') RETURNING id, v, d
+----
+1	a	1.5
+2	b	1.5
+
+query III
+INSERT INTO s.t VALUES (10, 'c', 2) RETURNING *
+----
+10	c	2.0
+
+query II
+UPDATE s.t SET v = v || '!' WHERE id <= 2 RETURNING id, v
+----
+1	a!
+2	b!
+
+query I
+DELETE FROM s.t WHERE id = 10 RETURNING v
+----
+c
+
+query I
+DELETE FROM s.t RETURNING rowid
+----
+1
+2
+
+query I
+SELECT count(*) FROM s.t
+----
+0
+
+# a table without a row id still returns its inserted rows
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE w (k TEXT PRIMARY KEY, n INT) WITHOUT ROWID')
+
+query II
+INSERT INTO s.w VALUES ('x', 1) RETURNING k, n * 2
+----
+x	2

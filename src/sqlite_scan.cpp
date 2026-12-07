@@ -24,12 +24,14 @@ constexpr const char *ALL_VARCHAR_HINT =
     "\n* SET sqlite_all_varchar=true to load all columns as VARCHAR and skip type conversions";
 
 struct SQLiteScanGlobal {
-	SQLiteScanGlobal(SQLiteTransaction *transaction, std::vector<idx_t> column_ids, int64_t position)
-	    : transaction(transaction), column_ids(std::move(column_ids)), position(position) {
+	SQLiteScanGlobal(SQLiteTransaction *transaction, std::vector<idx_t> column_ids, int64_t position,
+	                 std::optional<SQLiteRowIdRange> row_id_range, std::string file_name, SQLiteOpenOptions options)
+	    : transaction(transaction), column_ids(std::move(column_ids)), position(position), row_id_range(row_id_range),
+	      file_name(std::move(file_name)), options(options) {
 	}
 
 	std::mutex lock;
-	//! The transaction of a scan in an attached database
+	//! The transaction whose connection runs the scan; null when each thread opens its own connection
 	SQLiteTransaction *transaction = nullptr;
 	std::vector<idx_t> column_ids;
 	//! The next row id of a parallel scan, whether the whole table was claimed otherwise
@@ -37,6 +39,11 @@ struct SQLiteScanGlobal {
 	int64_t rows_per_group = ROWS_PER_GROUP;
 	bool claimed = false;
 	idx_t next_batch = 0;
+	//! The row id range of a parallel scan, nothing if it scans the table at once
+	std::optional<SQLiteRowIdRange> row_id_range;
+	//! The database the threads of a scan without a transaction open
+	std::string file_name;
+	SQLiteOpenOptions options;
 };
 
 struct SQLiteScanLocal {
@@ -62,7 +69,7 @@ std::string ColumnSQL(const SQLiteScanBindData &bind, idx_t column) {
 	return utils::Quote(bind.names[column]);
 }
 
-std::string ScanSQL(const SQLiteScanBindData &bind, const std::vector<idx_t> &column_ids) {
+std::string ScanSQL(const SQLiteScanBindData &bind, const std::vector<idx_t> &column_ids, bool ranged) {
 	if (bind.mode != SQLiteScanBindData::Mode::TABLE) {
 		return bind.sql;
 	}
@@ -76,7 +83,7 @@ std::string ScanSQL(const SQLiteScanBindData &bind, const std::vector<idx_t> &co
 	}
 	auto sql = "SELECT " + columns + " FROM " + utils::Quote(bind.table_name);
 	std::vector<std::string> conditions;
-	if (bind.row_id_range) {
+	if (ranged) {
 		conditions.push_back(bind.rowid_name + " BETWEEN ? AND ?");
 	}
 	for (auto &condition : bind.conditions) {
@@ -117,13 +124,13 @@ bool ClaimNextSlice(const SQLiteScanBindData &bind, SQLiteScanGlobal &global, SQ
 	int64_t rowid_max = 0;
 	{
 		std::lock_guard<std::mutex> guard(global.lock);
-		if (!bind.row_id_range) {
+		if (!global.row_id_range) {
 			if (global.claimed) {
 				return false;
 			}
 			global.claimed = true;
 		} else {
-			auto max_rowid = bind.row_id_range->max_rowid;
+			auto max_rowid = global.row_id_range->max_rowid;
 			if (global.position > max_rowid) {
 				return false;
 			}
@@ -143,13 +150,11 @@ bool ClaimNextSlice(const SQLiteScanBindData &bind, SQLiteScanGlobal &global, SQ
 		if (global.transaction) {
 			local.db = &global.transaction->GetDB();
 		} else {
-			SQLiteOpenOptions options;
-			options.read_only = true;
-			local.owned_db = SQLiteDB::Open(bind.file_name, options, false);
+			local.owned_db = SQLiteDB::Open(global.file_name, global.options, false);
 			local.db = &local.owned_db;
 		}
 	}
-	auto sql = ScanSQL(bind, global.column_ids);
+	auto sql = ScanSQL(bind, global.column_ids, global.row_id_range.has_value());
 	if (!local.stmt.IsOpen() || local.stmt_sql != sql) {
 		local.stmt = local.db->Prepare(sql);
 		local.stmt_sql = sql;
@@ -167,7 +172,7 @@ bool ClaimNextSlice(const SQLiteScanBindData &bind, SQLiteScanGlobal &global, SQ
 		                                         " column_types were specified");
 	}
 	BindParameters(bind, local.stmt);
-	if (bind.row_id_range) {
+	if (global.row_id_range) {
 		local.stmt.BindInt64(bind.params.size(), rowid_min);
 		local.stmt.BindInt64(bind.params.size() + 1, rowid_max);
 	}
@@ -309,16 +314,28 @@ void ReadTypedValue(Factory &factory, sqlite3_stmt *stmt, int col, int storage_c
 
 void ReadValue(Factory &factory, const SQLiteScanBindData &bind, sqlite3_stmt *stmt, int col, SQLiteColumnKind kind,
                Vector &vec, idx_t row) {
+	if (bind.mode == SQLiteScanBindData::Mode::QUERY_TYPED) {
+		auto storage_class = sqlite3_column_type(stmt, col);
+		if (storage_class == SQLITE_NULL) {
+			vec.SetNull(row);
+			return;
+		}
+		ReadTypedValue(factory, stmt, col, storage_class, bind.types[col], vec, row);
+		return;
+	}
+	bool check_types = !bind.all_varchar && bind.mode == SQLiteScanBindData::Mode::TABLE;
+	ReadColumnValue(factory, stmt, col, kind, check_types, vec, row);
+}
+
+} // namespace
+
+void ReadColumnValue(Factory &factory, sqlite3_stmt *stmt, int col, SQLiteColumnKind kind, bool check_types,
+                     Vector &vec, idx_t row) {
 	auto storage_class = sqlite3_column_type(stmt, col);
 	if (storage_class == SQLITE_NULL) {
 		vec.SetNull(row);
 		return;
 	}
-	if (bind.mode == SQLiteScanBindData::Mode::QUERY_TYPED) {
-		ReadTypedValue(factory, stmt, col, storage_class, bind.types[col], vec, row);
-		return;
-	}
-	bool check_types = !bind.all_varchar && bind.mode == SQLiteScanBindData::Mode::TABLE;
 	switch (kind) {
 	case SQLiteColumnKind::BIGINT:
 		if (check_types && storage_class != SQLITE_INTEGER) {
@@ -366,6 +383,8 @@ void ReadValue(Factory &factory, const SQLiteScanBindData &bind, sqlite3_stmt *s
 	}
 	}
 }
+
+namespace {
 
 //===--------------------------------------------------------------------===//
 // Filter pushdown
@@ -596,6 +615,22 @@ bool AllVarcharSetting(Context &context) {
 	return BooleanSetting(context, "sqlite_all_varchar");
 }
 
+//! Whether the threads of a scan of an attached database read it through connections of their own, rather than the
+//! one connection of the transaction
+static bool ScanInOwnConnections(Context &context, SQLiteDatabase &database) {
+	if (database.InMemory() || BooleanSetting(context, "sqlite_disable_multithreaded_scans")) {
+		// an in-memory database has no other connection
+		return false;
+	}
+	auto threads = context.GetConfig().TryGetOption("threads");
+	if (threads && !threads->value.IsNull() && threads->value.Get<int64_t>() <= 1) {
+		return false;
+	}
+	// other connections do not see what the transaction wrote, and their snapshot can differ from the one an
+	// earlier statement of the transaction took
+	return context.IsAutoCommit() && !database.TransactionModifies(context);
+}
+
 void SQLiteScanInitGlobal(TableFunction::InitGlobalInput &input) {
 	auto &bind = input.GetBindData<SQLiteScanBindData>();
 	auto &context = input.GetContext();
@@ -608,19 +643,43 @@ void SQLiteScanInitGlobal(TableFunction::InitGlobalInput &input) {
 			           "Failed to find attached database \"" + bind.database_name + "\" referenced in sqlite_query");
 		}
 		transaction = &SQLiteDatabase::GetTransaction(context, bind.database_name, bind.modifies_database);
+		if (!bind.preliminary_queries.empty()) {
+			for (auto &query : bind.preliminary_queries) {
+				transaction->GetDB().Execute(query);
+			}
+			if (bind.clear_catalog_cache) {
+				transaction->ClearEntries();
+			}
+		}
 	}
 	std::vector<idx_t> column_ids;
 	for (idx_t i = 0; i < input.GetColumnCount(); i++) {
 		column_ids.push_back(input.GetColumnIndex(i));
 	}
+	auto row_id_range = bind.row_id_range;
+	auto file_name = bind.file_name;
+	SQLiteOpenOptions options;
+	if (transaction && row_id_range) {
+		auto &database = *VirtualCatalog::FindDatabase(context, SQLITE_CATALOG_TYPE, bind.database_name);
+		auto &sqlite_database = database.Cast<SQLiteDatabase>();
+		if (ScanInOwnConnections(context, sqlite_database)) {
+			transaction = nullptr;
+			file_name = sqlite_database.GetPath();
+			options = sqlite_database.GetOptions();
+		} else {
+			row_id_range.reset();
+		}
+	}
+	options.read_only = true;
 	int64_t position = 0;
-	if (bind.row_id_range) {
-		auto &range = *bind.row_id_range;
+	if (row_id_range) {
+		auto &range = *row_id_range;
 		position = range.min_rowid > 0 ? range.min_rowid - 1 : 0;
 		auto threads = (range.max_rowid - range.min_rowid) / ROWS_PER_GROUP;
 		input.SetMaxThreads(threads > 1 ? static_cast<idx_t>(threads) : 1);
 	}
-	input.SetGlobalState<SQLiteScanGlobal>(transaction, std::move(column_ids), position);
+	input.SetGlobalState<SQLiteScanGlobal>(transaction, std::move(column_ids), position, row_id_range,
+	                                       std::move(file_name), options);
 }
 
 void SQLiteScanInitLocal(TableFunction::InitLocalInput &input) {
@@ -659,6 +718,9 @@ void SQLiteScanExec(TableFunction::ExecInput &input) {
 			while (stmt.Step()) {
 			}
 			changes = db.Changes();
+		}
+		if (bind.clear_catalog_cache) {
+			global.transaction->ClearEntries();
 		}
 		vectors[0].SetSize(1);
 		vectors[0].GetDataMutable<int64_t>()[0] = changes;
@@ -721,6 +783,13 @@ void SQLiteScanToString(TableFunction::ToStringInput &input) {
 		return;
 	}
 	input.Set("SQL", bind.sql);
+	if (!bind.preliminary_queries.empty()) {
+		std::string queries;
+		for (auto &query : bind.preliminary_queries) {
+			queries += (queries.empty() ? "" : "\n") + query;
+		}
+		input.Set("Preliminary Queries", queries);
+	}
 }
 
 TableFunction CreateSQLiteScanFunction(Factory &factory) {

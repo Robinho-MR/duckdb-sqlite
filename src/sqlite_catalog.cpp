@@ -130,8 +130,10 @@ std::string LogicalTypeName(const LogicalType &type) {
 class SQLiteModification final : public VirtualTableModification {
 public:
 	SQLiteModification(SQLiteDB &db, const std::string &sql, VirtualTableEntry::Modification kind,
-	                   std::vector<LogicalTypeId> types)
-	    : stmt(db.Prepare(sql)), kind(kind), types(std::move(types)) {
+	                   std::vector<LogicalTypeId> types, std::vector<SQLiteColumnKind> returning_kinds,
+	                   bool check_types)
+	    : stmt(db.Prepare(sql)), kind(kind), types(std::move(types)), returning_kinds(std::move(returning_kinds)),
+	      check_types(check_types) {
 	}
 
 	void Sink(SinkInput &input) override {
@@ -142,6 +144,16 @@ public:
 			vec.Flatten();
 			views.push_back(vec.GetView());
 		}
+		std::vector<Vector> returned;
+		idx_t returned_count = 0;
+		if (!returning_kinds.empty()) {
+			auto returning = input.GetReturningChunk();
+			for (idx_t c = 0; c < returning.GetVectorCount(); c++) {
+				returned.push_back(returning.GetVector(c));
+				returned.back().SetSize(returning.GetCapacity());
+			}
+		}
+		auto &factory = input.GetContext().GetFactory();
 		for (idx_t r = 0; r < chunk.GetRowCount(); r++) {
 			for (idx_t c = 0; c < types.size(); c++) {
 				BindColumn(views[c], c, r, types[c]);
@@ -150,8 +162,18 @@ public:
 				// the row id follows the written columns
 				BindColumn(views[types.size()], types.size(), r, LogicalTypeId::BIGINT);
 			}
-			stmt.Step();
+			while (stmt.Step()) {
+				// the rows of RETURNING
+				for (idx_t c = 0; c < returned.size(); c++) {
+					ReadColumnValue(factory, stmt.stmt, static_cast<int>(c), returning_kinds[c], check_types,
+					                returned[c], returned_count);
+				}
+				returned_count++;
+			}
 			stmt.Reset();
+		}
+		for (auto &vec : returned) {
+			vec.SetSize(returned_count);
 		}
 	}
 
@@ -181,6 +203,9 @@ private:
 	SQLiteStatement stmt;
 	VirtualTableEntry::Modification kind;
 	std::vector<LogicalTypeId> types;
+	//! The columns of the rows the statement returns, empty without RETURNING
+	std::vector<SQLiteColumnKind> returning_kinds;
+	bool check_types;
 };
 
 } // namespace
@@ -240,6 +265,11 @@ VirtualCatalogEntry &SQLiteTransaction::Keep(std::unique_ptr<VirtualCatalogEntry
 void SQLiteTransaction::ClearEntry(const std::string &name) {
 	std::lock_guard<std::mutex> guard(lock);
 	entries.erase(utils::Lower(name));
+}
+
+void SQLiteTransaction::ClearEntries() {
+	std::lock_guard<std::mutex> guard(lock);
+	entries.clear();
 }
 
 VirtualCatalogEntry *SQLiteTransaction::GetEntry(Context &context, const std::string &name, const char *expected_type) {
@@ -408,8 +438,15 @@ VirtualTableEntry &SQLiteSchema::CreateTable(TableCreateInput &input) {
 		bool in_primary_key =
 		    std::find(primary_key_columns.begin(), primary_key_columns.end(), column_name) != primary_key_columns.end();
 		sql += i == 0 ? "" : ", ";
-		sql += utils::WriteOptionallyQuoted(std::string(input.GetColumnName(i))) + " " +
-		       utils::ToSQLiteTypeName(input.GetColumnType(i));
+		sql += utils::WriteOptionallyQuoted(std::string(input.GetColumnName(i)));
+		auto column_type = input.GetColumnType(i);
+		if (column_type.GetTypeId() != LogicalTypeId::ANY) {
+			sql += " " + utils::ToSQLiteTypeName(column_type);
+		}
+		auto generated = input.GetColumnGenerated(i);
+		if (generated) {
+			sql += " GENERATED ALWAYS AS (" + RewriteOperators(std::string(*generated)) + ")";
+		}
 		auto column_default = input.GetColumnDefault(i);
 		if (column_default) {
 			sql += " DEFAULT (" + RewriteOperators(std::string(*column_default)) + ")";
@@ -534,6 +571,8 @@ void SQLiteTable::BindScan(ScanBindInput &input) {
 	SQLiteRowIdRange range;
 	if (transaction.GetDB().GetRowIdRange(table_info.name, table_info.rowid_name, range)) {
 		input.SetCardinality(static_cast<idx_t>(range.max_rowid - range.min_rowid), false);
+		// the scan runs in parallel when it reads through connections of its own, decided when it starts
+		bind.row_id_range = range;
 	} else {
 		input.SetCardinality(10000, false);
 	}
@@ -589,7 +628,21 @@ std::unique_ptr<VirtualTableModification> SQLiteTable::BeginModification(ModifyB
 		sql = "DELETE FROM " + table + " WHERE " + table_info.rowid_name + " = ?";
 		break;
 	}
-	return std::make_unique<SQLiteModification>(transaction.GetDB(), sql, kind, std::move(types));
+	std::vector<SQLiteColumnKind> returning_kinds;
+	if (input.IsReturning()) {
+		std::string returning;
+		for (auto &column : table_info.columns) {
+			returning += (returning.empty() ? "" : ", ") + utils::WriteOptionallyQuoted(column.name);
+			returning_kinds.push_back(column.kind);
+		}
+		if (kind == Modification::DELETE_ROWS && !table_info.rowid_name.empty()) {
+			returning += ", " + table_info.rowid_name;
+			returning_kinds.push_back(SQLiteColumnKind::BIGINT);
+		}
+		sql += " RETURNING " + returning;
+	}
+	return std::make_unique<SQLiteModification>(transaction.GetDB(), sql, kind, std::move(types),
+	                                            std::move(returning_kinds), !all_varchar);
 }
 
 void SQLiteTable::Alter(AlterInput &input) {

@@ -43,6 +43,8 @@ public:
 	VirtualCatalogEntry *GetEntry(Context &context, const std::string &name, const char *expected_type);
 	//! Forgets the entry of a name: the next lookup builds it anew. The entry stays alive until the transaction ends.
 	void ClearEntry(const std::string &name);
+	//! Drops every cached entry: the entries are read from SQLite again
+	void ClearEntries();
 	//! Keeps an entry alive until the transaction ends
 	VirtualCatalogEntry &Keep(std::unique_ptr<VirtualCatalogEntry> entry);
 

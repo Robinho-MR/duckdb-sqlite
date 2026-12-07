@@ -119,6 +119,11 @@ void SQLiteQueryBind(TableFunction::BindInput &input) {
 	std::vector<std::string> column_names;
 	bool has_column_types = false;
 	bool has_column_names = false;
+	bool suppress_output = false;
+	bool return_changed_rows = false;
+	auto flag = [](const Value &value) {
+		return !value.IsNull() && value.Get<bool>();
+	};
 	auto counts = input.GetArgumentCounts();
 	for (auto index = counts.NamedOffset() + counts.named_fixed; index < counts.Total(); index++) {
 		auto name = utils::Lower(input.GetArgName(index));
@@ -145,6 +150,16 @@ void SQLiteQueryBind(TableFunction::BindInput &input) {
 		} else if (name == "column_names") {
 			has_column_names = !value.IsNull();
 			column_names = StringList(value, "column_names");
+		} else if (name == "preliminary_queries") {
+			bind.preliminary_queries = StringList(value, "preliminary_queries");
+		} else if (name == "clear_catalog_cache") {
+			bind.clear_catalog_cache = flag(value);
+		} else if (name == "suppress_output") {
+			suppress_output = flag(value);
+		} else if (name == "return_changed_rows") {
+			return_changed_rows = flag(value);
+		} else if (name == "modifies_database") {
+			bind.modifies_database = flag(value);
 		} else {
 			ThrowError(ErrorCode::BINDER, "sqlite_query: unknown named parameter \"" + name + "\"");
 		}
@@ -163,18 +178,31 @@ void SQLiteQueryBind(TableFunction::BindInput &input) {
 		           "Failed to find attached database \"" + bind.database_name + "\" referenced in sqlite_query");
 	}
 	auto &transaction = SQLiteDatabase::GetTransaction(context, bind.database_name, false);
+	if (!bind.preliminary_queries.empty()) {
+		bind.modifies_database = true;
+	}
+	if (suppress_output && has_column_types) {
+		ThrowError(ErrorCode::BINDER, "column_types cannot be combined with suppress_output");
+	}
 	if (has_column_types) {
-		// the result is described by the column types: the query is not prepared before it runs
+		// the result is described by the column types: the query is not prepared before it runs (it can also depend
+		// on the preliminary queries, e.g. on a table they create)
 		bind.mode = SQLiteScanBindData::Mode::QUERY_TYPED;
 		for (idx_t c = 0; c < bind.types.size(); c++) {
 			input.AddResultColumn(c < column_names.size() ? column_names[c] : "c" + std::to_string(c), bind.types[c]);
 		}
+	} else if (suppress_output || !bind.preliminary_queries.empty()) {
+		// the statement replaces a DuckDB statement without a result, or depends on the preliminary queries: it
+		// cannot be prepared yet, and runs as a command
+		bind.mode = SQLiteScanBindData::Mode::COMMAND;
+		bind.modifies_database = true;
+		input.AddResultColumn("rowcount", factory.ParseType("BIGINT"));
 	} else {
 		auto stmt = transaction.GetDB().Prepare(bind.sql);
 		if (!stmt.IsOpen()) {
 			ThrowError(ErrorCode::BINDER, "Failed to prepare query: the query is empty");
 		}
-		bind.modifies_database = !sqlite3_stmt_readonly(stmt.stmt);
+		bind.modifies_database = bind.modifies_database || !sqlite3_stmt_readonly(stmt.stmt);
 		if (stmt.GetColumnCount() > 0) {
 			bind.mode = SQLiteScanBindData::Mode::QUERY_VARCHAR;
 			for (idx_t c = 0; c < stmt.GetColumnCount(); c++) {
@@ -186,6 +214,20 @@ void SQLiteQueryBind(TableFunction::BindInput &input) {
 			input.AddResultColumn("rowcount", factory.ParseType("BIGINT"));
 		}
 	}
+	if (bind.mode == SQLiteScanBindData::Mode::COMMAND) {
+		if (suppress_output) {
+			input.SetStatementResult(duckdb::cxx::StatementResult::NOTHING);
+		} else if (return_changed_rows) {
+			// the statement replaces a DuckDB DML statement: it reports the changed rows like DuckDB does
+			input.SetStatementResult(duckdb::cxx::StatementResult::CHANGED_ROWS);
+		}
+	}
+	// DuckDB checks the transaction (e.g. that a read-only transaction does not write), and binds prepared statements
+	// again when the catalog changed
+	using duckdb::cxx::DatabaseAccess;
+	input.RegisterDatabaseAccess(bind.database_name, !bind.modifies_database    ? DatabaseAccess::READ
+	                                                 : bind.clear_catalog_cache ? DatabaseAccess::ALTER_CATALOG
+	                                                                            : DatabaseAccess::MODIFY_DATA);
 	if (bind.modifies_database) {
 		// fails when the database or the transaction is read-only
 		SQLiteDatabase::GetTransaction(context, bind.database_name, true);

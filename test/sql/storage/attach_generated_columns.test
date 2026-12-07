@@ -92,8 +92,30 @@ FROM sqlite_query('s', 'SELECT * FROM generated_columns_test ORDER BY id')
 102	2	1	2	4	none
 103	2	2	4	8	none
 
-# generated columns cannot be created through DuckDB
-statement error
+# table with a generated column created through DuckDB
+statement ok
 CREATE TABLE s.duckdb_generated_test (a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 2), c INTEGER DEFAULT 7)
+
+statement ok
+INSERT INTO s.duckdb_generated_test (a) VALUES (1)
+
+statement ok
+INSERT INTO s.duckdb_generated_test VALUES (2, 3)
+
+# an explicit NULL is stored in a DEFAULT column
+statement ok
+INSERT INTO s.duckdb_generated_test (a, c) VALUES (3, NULL)
+
+query II
+SELECT * FROM s.duckdb_generated_test ORDER BY a
 ----
-Generated columns are not supported
+1	7
+2	3
+3	NULL
+
+query III
+SELECT a::BIGINT, b::BIGINT, c::BIGINT FROM sqlite_query('s', 'SELECT a, b, c FROM duckdb_generated_test ORDER BY a')
+----
+1	2	7
+2	4	3
+3	6	NULL
