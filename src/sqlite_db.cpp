@@ -364,6 +364,7 @@ SQLiteTableInfo SQLiteDB::GetTableInfo(const std::string &table_name, bool utf8,
 			column.sqlite_default = stmt.GetText(4);
 		}
 		column.primary_key = static_cast<int>(stmt.GetInt64(5));
+		column.integer_primary_key = column.primary_key > 0 && sqlite_type == "integer";
 		result.columns.push_back(std::move(column));
 	}
 	if (result.columns.empty()) {

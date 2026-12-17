@@ -274,14 +274,14 @@ SQLiteDB &SQLiteTransaction::GetDB() {
 	return *db;
 }
 
-void SQLiteTransaction::Commit() {
+void SQLiteTransaction::Commit(Context &) {
 	if (started) {
 		started = false;
 		db->Execute("COMMIT");
 	}
 }
 
-void SQLiteTransaction::Rollback() {
+void SQLiteTransaction::Rollback(Context &) {
 	if (started) {
 		started = false;
 		db->Execute("ROLLBACK");
@@ -344,6 +344,11 @@ std::unique_ptr<VirtualCatalogEntry> SQLiteTransaction::BuildEntry(Context &cont
 	if (type == "table") {
 		bool all_varchar = AllVarcharSetting(context);
 		auto info = sqlite_db.GetTableInfo(name, database.IsUTF8(sqlite_db), all_varchar);
+		// an INTEGER PRIMARY KEY is the row id: SQLite assigns it when an INSERT leaves it out
+		idx_t primary_key_count = 0;
+		for (auto &column : info.columns) {
+			primary_key_count += column.primary_key > 0 ? 1 : 0;
+		}
 		auto build = [&](bool with_defaults) {
 			VirtualTableInfo table_info(info.name);
 			std::vector<std::pair<int, idx_t>> primary_key;
@@ -363,11 +368,19 @@ std::unique_ptr<VirtualCatalogEntry> SQLiteTransaction::BuildEntry(Context &cont
 				}
 				if (column.primary_key > 0) {
 					primary_key.emplace_back(column.primary_key, i);
+					if (primary_key_count == 1 && column.integer_primary_key) {
+						table_info.SetColumnValue(i, VirtualTableInfo::ColumnValue::REMOTE_DEFAULT);
+					}
 				}
 			}
 			std::sort(primary_key.begin(), primary_key.end());
-			for (auto &key : primary_key) {
-				table_info.AddPrimaryKeyColumn(key.second);
+			if (!primary_key.empty()) {
+				std::string key_columns;
+				for (auto &key : primary_key) {
+					key_columns += (key_columns.empty() ? "" : ", ") +
+								   utils::WriteOptionallyQuoted(info.columns[key.second].name);
+				}
+				table_info.AddConstraint("PRIMARY KEY (" + key_columns + ")");
 			}
 			if (!info.rowid_name.empty()) {
 				table_info.SetRowId();
@@ -552,12 +565,12 @@ void SQLiteSchema::ListIndexes(IndexListInput &input) {
 	}
 }
 
-VirtualIndexEntry *SQLiteSchema::CreateIndex(IndexCreateInput &input) {
+VirtualIndexEntry *SQLiteSchema::CreateIndex(VirtualTableEntry &table, IndexCreateInput &input) {
 	auto &transaction = Transaction(input);
 	auto name = std::string(input.GetName());
 	std::string sql = std::string("CREATE ") + (input.IsUnique() ? "UNIQUE " : "") + "INDEX " +
 	                  utils::WriteOptionallyQuoted(name) + " ON " +
-	                  utils::WriteOptionallyQuoted(std::string(input.GetTable().GetName())) + "(";
+	                  utils::WriteOptionallyQuoted(std::string(table.GetName())) + "(";
 	for (idx_t i = 0; i < input.GetExpressionCount(); i++) {
 		sql += (i == 0 ? "" : ", ") + RewriteOperators(std::string(input.GetExpression(i)));
 	}
@@ -678,8 +691,9 @@ std::unique_ptr<VirtualTableModification> SQLiteTable::BeginModification(ModifyB
 	                                            std::move(returning_kinds), !all_varchar);
 }
 
-void SQLiteTable::Alter(AlterInput &input) {
+void SQLiteSchema::AlterTable(VirtualTableEntry &table_entry, TableAlterInput &input) {
 	auto &transaction = Transaction(input);
+	auto &table_info = table_entry.Cast<SQLiteTable>().GetInfo();
 	auto table = utils::WriteOptionallyQuoted(table_info.name);
 	auto kind = input.GetKind();
 	auto new_name = kind == Alteration::DROP_COLUMN ? std::string() : std::string(input.GetNewName());
@@ -711,7 +725,7 @@ void SQLiteTable::Alter(AlterInput &input) {
 //===--------------------------------------------------------------------===//
 SQLiteDatabase::SQLiteDatabase(VirtualCatalog::AttachInput &input)
     : VirtualDatabase(input), name(input.GetName()), path(input.GetPath()), in_memory(path == ":memory:"),
-      scan_function(CreateSQLiteScanFunction(input.GetContext().GetFactory())), main_schema(*this) {
+      scan_function(*this, CreateSQLiteScanFunction(input.GetContext().GetFactory())), main_schema(*this) {
 	options.read_only = input.IsReadOnly();
 	auto busy_timeout = input.GetOption("busy_timeout");
 	if (busy_timeout) {
@@ -780,8 +794,7 @@ void SQLiteDatabase::PushdownQuery(QueryPushdownInput &input) {
 		// the columns are read as VARCHAR, while SQLite computes with the values as they are stored
 		return;
 	}
-	auto &transaction = static_cast<SQLiteTransaction &>(VirtualDatabase::GetTransaction(context, false));
-	transaction.Connect(context);
+	auto &transaction = Transaction(input);
 	auto &db = transaction.GetDB();
 	if (!IsUTF8(db)) {
 		// SQLite orders the strings of other encodings by their UTF-16 bytes
