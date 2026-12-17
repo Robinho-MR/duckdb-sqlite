@@ -377,8 +377,8 @@ std::unique_ptr<VirtualCatalogEntry> SQLiteTransaction::BuildEntry(Context &cont
 			if (!primary_key.empty()) {
 				std::string key_columns;
 				for (auto &key : primary_key) {
-					key_columns += (key_columns.empty() ? "" : ", ") +
-								   utils::WriteOptionallyQuoted(info.columns[key.second].name);
+					key_columns +=
+					    (key_columns.empty() ? "" : ", ") + utils::WriteOptionallyQuoted(info.columns[key.second].name);
 				}
 				table_info.AddConstraint("PRIMARY KEY (" + key_columns + ")");
 			}
