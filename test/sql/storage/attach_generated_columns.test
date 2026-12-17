@@ -32,8 +32,9 @@ qty	NULL
 note	'none'
 
 query II
-SELECT constraint_type, constraint_column_names FROM duckdb_constraints() WHERE database_name = 's' AND table_name = 'generated_columns_test' ORDER BY constraint_type
+SELECT constraint_type, constraint_column_names FROM duckdb_constraints() WHERE database_name = 's' AND table_name = 'generated_columns_test' ORDER BY constraint_type, constraint_column_names
 ----
+NOT NULL	[id]
 NOT NULL	[note]
 PRIMARY KEY	[id]
 
@@ -58,7 +59,7 @@ does not have a column with name "total"
 statement error
 INSERT INTO s.generated_columns_test VALUES (101, 1, 1, 42, 84, 'too many')
 ----
-has 4 columns but 6 values were supplied
+expected 4 columns but 6 values were supplied
 
 # NOT NULL constraint on a column after the generated columns
 statement error

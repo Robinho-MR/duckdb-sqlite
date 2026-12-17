@@ -64,6 +64,8 @@ struct SQLiteColumnInfo {
 	std::string sqlite_default;
 	//! The position of the column in the primary key (1-based), 0 if it is not part of it
 	int primary_key = 0;
+	//! Whether the column is declared INTEGER: as the only column of the primary key, it is the row id
+	bool integer_primary_key = false;
 	//! Whether the column has TEXT affinity in a UTF-8 database: SQLite compares its strings like DuckDB does
 	bool utf8_text_affinity = false;
 };
