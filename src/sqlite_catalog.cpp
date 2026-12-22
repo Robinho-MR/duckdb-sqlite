@@ -349,15 +349,19 @@ std::unique_ptr<VirtualCatalogEntry> SQLiteTransaction::BuildEntry(Context &cont
 		for (auto &column : info.columns) {
 			primary_key_count += column.primary_key > 0 ? 1 : 0;
 		}
-		auto build = [&](bool with_defaults) {
+		//! How the default of a column is handed to DuckDB
+		enum class DefaultMode : uint8_t { DUCKDB, REMOTE, REMOTE_WITHOUT_TEXT };
+		auto build = [&](const std::vector<DefaultMode> &modes) {
 			VirtualTableInfo table_info(info.name);
 			std::vector<std::pair<int, idx_t>> primary_key;
 			for (idx_t i = 0; i < info.columns.size(); i++) {
 				auto &column = info.columns[i];
 				auto column_type = factory.ParseType(utils::KindToTypeName(column.kind));
 				std::optional<std::string> column_default;
-				if (with_defaults) {
+				if (modes[i] == DefaultMode::DUCKDB) {
 					column_default = ConvertDefault(factory, column.sqlite_default, column_type);
+				} else if (modes[i] == DefaultMode::REMOTE) {
+					column_default = column.sqlite_default;
 				}
 				table_info.AddColumn(column.name, std::move(column_type));
 				if (column.not_null) {
@@ -366,11 +370,13 @@ std::unique_ptr<VirtualCatalogEntry> SQLiteTransaction::BuildEntry(Context &cont
 				if (column_default) {
 					table_info.SetColumnDefault(i, *column_default);
 				}
+				bool rowid_key = primary_key_count == 1 && column.integer_primary_key && column.primary_key > 0;
+				if (rowid_key || modes[i] != DefaultMode::DUCKDB) {
+					// SQLite fills in the column when an INSERT leaves it out
+					table_info.SetColumnValue(i, VirtualTableInfo::ColumnValue::REMOTE_DEFAULT);
+				}
 				if (column.primary_key > 0) {
 					primary_key.emplace_back(column.primary_key, i);
-					if (primary_key_count == 1 && column.integer_primary_key) {
-						table_info.SetColumnValue(i, VirtualTableInfo::ColumnValue::REMOTE_DEFAULT);
-					}
 				}
 			}
 			std::sort(primary_key.begin(), primary_key.end());
@@ -388,12 +394,32 @@ std::unique_ptr<VirtualCatalogEntry> SQLiteTransaction::BuildEntry(Context &cont
 			table_info.SetScanFunction(database.GetScanFunction());
 			return std::make_unique<SQLiteTable>(schema, table_info, info, all_varchar);
 		};
+		std::vector<DefaultMode> modes(info.columns.size(), DefaultMode::DUCKDB);
 		try {
-			return build(true);
+			return build(modes);
 		} catch (std::exception &) {
-			// a default that DuckDB cannot parse, e.g. one written in SQLite's dialect only
-			return build(false);
 		}
+		// a default that DuckDB cannot parse, e.g. one written in SQLite's dialect only: SQLite fills in that column
+		for (idx_t i = 0; i < info.columns.size(); i++) {
+			if (info.columns[i].sqlite_default.empty()) {
+				continue;
+			}
+			std::vector<DefaultMode> probe(info.columns.size(), DefaultMode::REMOTE_WITHOUT_TEXT);
+			probe[i] = DefaultMode::DUCKDB;
+			try {
+				build(probe);
+			} catch (std::exception &) {
+				modes[i] = DefaultMode::REMOTE;
+			}
+		}
+		try {
+			return build(modes);
+		} catch (std::exception &) {
+		}
+		for (auto &mode : modes) {
+			mode = mode == DefaultMode::REMOTE ? DefaultMode::REMOTE_WITHOUT_TEXT : mode;
+		}
+		return build(modes);
 	}
 	if (type == "view") {
 		auto sql = sqlite_db.GetViewSQL(name);
@@ -625,6 +651,16 @@ void SQLiteTable::BindScan(ScanBindInput &input) {
 	input.SetBindData<SQLiteScanBindData>(std::move(bind));
 }
 
+std::optional<idx_t> SQLiteTable::GetCardinality(CardinalityInput &input) {
+	// the range of the row ids, read from the row id b-tree like the scan reads it
+	auto &transaction = Transaction(input);
+	SQLiteRowIdRange range;
+	if (transaction.GetDB().GetRowIdRange(table_info.name, table_info.rowid_name, range)) {
+		return static_cast<idx_t>(range.max_rowid - range.min_rowid);
+	}
+	return 10000;
+}
+
 std::unique_ptr<VirtualTableModification> SQLiteTable::BeginModification(ModifyBeginInput &input) {
 	auto &transaction = Transaction(input);
 	auto &factory = input.GetContext().GetFactory();
@@ -696,6 +732,11 @@ void SQLiteSchema::AlterTable(VirtualTableEntry &table_entry, TableAlterInput &i
 	auto &table_info = table_entry.Cast<SQLiteTable>().GetInfo();
 	auto table = utils::WriteOptionallyQuoted(table_info.name);
 	auto kind = input.GetKind();
+	if (kind != Alteration::RENAME_TABLE && kind != Alteration::RENAME_COLUMN && kind != Alteration::ADD_COLUMN &&
+	    kind != Alteration::DROP_COLUMN) {
+		ThrowError(ErrorCode::BINDER, "Unsupported ALTER TABLE type - SQLite tables only support RENAME TABLE, "
+		                              "RENAME COLUMN, ADD COLUMN and DROP COLUMN");
+	}
 	auto new_name = kind == Alteration::DROP_COLUMN ? std::string() : std::string(input.GetNewName());
 	std::string sql = "ALTER TABLE " + table;
 	switch (kind) {
@@ -711,6 +752,8 @@ void SQLiteSchema::AlterTable(VirtualTableEntry &table_entry, TableAlterInput &i
 		break;
 	case Alteration::DROP_COLUMN:
 		sql += " DROP COLUMN " + utils::WriteOptionallyQuoted(std::string(input.GetColumnName()));
+		break;
+	default:
 		break;
 	}
 	transaction.GetDB().Execute(sql);
@@ -751,7 +794,8 @@ SQLiteDatabase::SQLiteDatabase(VirtualCatalog::AttachInput &input)
 		context.GetFileSystem().Exists(path);
 	}
 	if (BooleanSetting(context, "sqlite_enable_remote_pushdown")) {
-		input.EnableQueryPushdown();
+		// also offers INSERT, UPDATE and DELETE: those the extension does not take run through the catalog
+		input.EnableStatementPushdown();
 	}
 	if (in_memory) {
 		in_memory_db = SQLiteDB::Open(path, options, true);
@@ -789,6 +833,10 @@ void SQLiteDatabase::DropSchema(VirtualSchemaEntry &, SchemaDropInput &) {
 }
 
 void SQLiteDatabase::PushdownQuery(QueryPushdownInput &input) {
+	if (input.GetKind() != QueryPushdownInput::Kind::QUERY) {
+		// CREATE, DROP and ALTER run through the catalog callbacks
+		return;
+	}
 	auto &context = input.GetContext();
 	if (AllVarcharSetting(context)) {
 		// the columns are read as VARCHAR, while SQLite computes with the values as they are stored
@@ -800,12 +848,21 @@ void SQLiteDatabase::PushdownQuery(QueryPushdownInput &input) {
 		// SQLite orders the strings of other encodings by their UTF-16 bytes
 		return;
 	}
-	std::string sql;
+	PushdownTranslation translation;
 	std::string reason;
-	if (!TranslatePushdownQuery(context, transaction, input.GetQuery(), sql, reason)) {
+	if (!TranslatePushdownQuery(context, transaction, input.GetQuery(), translation, reason)) {
 		if (SQLiteDB::PrintQueries()) {
 			fprintf(stderr, "Remote pushdown: executing in DuckDB, %s\n", reason.c_str());
 		}
+		return;
+	}
+	auto &sql = translation.sql;
+	if (translation.modifies && options.read_only) {
+		// DuckDB reports that the database is read-only
+		return;
+	}
+	if (!translation.modifies && input.GetColumnCount() == 0) {
+		// a query DuckDB cannot bind: it reports the error
 		return;
 	}
 	SQLiteStatement stmt;
@@ -815,15 +872,36 @@ void SQLiteDatabase::PushdownQuery(QueryPushdownInput &input) {
 		}
 		return;
 	}
+	stmt.Close();
 	auto &factory = context.GetFactory();
-	std::vector<Value> types;
-	for (idx_t i = 0; i < input.GetColumnCount(); i++) {
-		types.push_back(Value::Create(factory, duckdb::cxx::varchar_t(input.GetColumnType(i).ToText())));
-	}
+	auto text = [&](const std::string &value) {
+		return Value::Create(factory, duckdb::cxx::varchar_t(value));
+	};
 	input.SetFunctionName("sqlite_query");
-	input.AddArgument(Value::Create(factory, duckdb::cxx::varchar_t(name)));
-	input.AddArgument(Value::Create(factory, duckdb::cxx::varchar_t(sql)));
+	input.AddArgument(text(name));
+	input.AddArgument(text(sql));
+	if (!translation.modifies) {
+		std::vector<Value> types;
+		for (idx_t i = 0; i < input.GetColumnCount(); i++) {
+			types.push_back(text(input.GetColumnType(i).ToText()));
+		}
+		input.AddNamedArgument("column_types", Value::CreateList(factory, types));
+		return;
+	}
+	if (translation.returning_types.empty()) {
+		// the result is the number of changed rows, as for DuckDB's own INSERT, UPDATE and DELETE
+		input.AddNamedArgument("return_changed_rows", Value::Create(factory, true));
+		return;
+	}
+	std::vector<Value> types;
+	std::vector<Value> names;
+	for (idx_t i = 0; i < translation.returning_types.size(); i++) {
+		types.push_back(text(translation.returning_types[i]));
+		names.push_back(text(translation.returning_names[i]));
+	}
 	input.AddNamedArgument("column_types", Value::CreateList(factory, types));
+	input.AddNamedArgument("column_names", Value::CreateList(factory, names));
+	input.AddNamedArgument("modifies_database", Value::Create(factory, true));
 }
 
 SQLiteDB &SQLiteDatabase::AcquireInMemoryDatabase() {

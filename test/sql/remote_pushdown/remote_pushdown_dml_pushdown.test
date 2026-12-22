@@ -1,0 +1,102 @@
+# name: test/sql/remote_pushdown/remote_pushdown_dml_pushdown.test
+# description: INSERT, UPDATE and DELETE are executed in SQLite as a whole, with the changed-row counts of DuckDB
+# group: [remote_pushdown]
+
+require sqlite_scanner
+
+statement ok
+SET sqlite_enable_remote_pushdown = true
+
+statement ok
+ATTACH '{TEST_DIR}/rp_dml_pushdown.db' AS s (TYPE SQLITE)
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE t(i INTEGER PRIMARY KEY, v TEXT, n INTEGER)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE src(i INTEGER, v TEXT)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO src VALUES (10, ''ten''), (11, ''eleven''), (12, ''twelve'')')
+
+query II
+EXPLAIN INSERT INTO s.t VALUES (1, 'one', 1), (2, 'two', 2)
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*INSERT INTO.*
+
+query I
+INSERT INTO s.t VALUES (1, 'one', 1), (2, 'two', 2)
+----
+2
+
+query II
+EXPLAIN INSERT INTO s.t SELECT i, v, i FROM s.src WHERE i > 10
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*INSERT INTO.*SELECT.*
+
+query I
+INSERT INTO s.t SELECT i, v, i FROM s.src WHERE i > 10
+----
+2
+
+query II
+EXPLAIN UPDATE s.t SET n = n * 10 WHERE i >= 2
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*UPDATE.*
+
+query I
+UPDATE s.t SET n = n * 10 WHERE i >= 2
+----
+3
+
+query II
+EXPLAIN UPDATE s.t SET v = 'x' WHERE i = 1 RETURNING i, v
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*UPDATE.*RETURNING.*
+
+query II
+UPDATE s.t SET v = 'x' WHERE i = 1 RETURNING i, v
+----
+1	x
+
+query II
+EXPLAIN DELETE FROM s.t USING s.src WHERE t.i = src.i AND src.v = 'twelve'
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*DELETE FROM.*
+
+query I
+DELETE FROM s.t USING s.src WHERE t.i = src.i AND src.v = 'twelve'
+----
+1
+
+query II
+EXPLAIN DELETE FROM s.t WHERE i = 11 RETURNING *
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*DELETE FROM.*RETURNING.*
+
+query III
+DELETE FROM s.t WHERE i = 11 RETURNING *
+----
+11	eleven	110
+
+query II
+EXPLAIN INSERT INTO s.t VALUES (2, 'dup', 0) ON CONFLICT DO UPDATE SET v = excluded.v
+----
+physical_plan	<REGEX>:(?is).*sqlite.query.*ON CONFLICT.*
+
+query I
+INSERT INTO s.t VALUES (2, 'dup', 0) ON CONFLICT DO UPDATE SET v = excluded.v
+----
+1
+
+query II
+INSERT INTO s.t VALUES (3, 'three', 3) RETURNING i, v
+----
+3	three
+
+query III
+SELECT * FROM s.t ORDER BY i
+----
+1	x	1
+2	dup	20
+3	three	3

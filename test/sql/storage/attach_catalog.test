@@ -22,7 +22,7 @@ Schema with name s1 does not exist
 statement error
 CREATE MACRO s.plus1(a) AS a+1
 ----
-<REGEX>:.*Creating functions is not supported in sqlite_scanner databases.*
+<REGEX>:.*Creating macros is not supported in .*
 
 statement error
 DROP MACRO s.plus1
@@ -62,7 +62,7 @@ DROP SEQUENCE IF EXISTS s.seq
 statement error
 CREATE TYPE s.my_type as BLOB;
 ----
-<REGEX>:.*Creating types is not supported in sqlite_scanner databases.*
+<REGEX>:.*Creating types is not supported in .*
 
 statement error
 SELECT 'a'::"s.my_type"

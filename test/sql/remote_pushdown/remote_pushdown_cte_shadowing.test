@@ -1,0 +1,73 @@
+# name: test/sql/remote_pushdown/remote_pushdown_cte_shadowing.test
+# description: A table named like a common table expression: qualified it is the table, unqualified the CTE
+# group: [remote_pushdown]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/rp_cte_shadowing.db' AS l (TYPE SQLITE)
+
+statement ok
+SET sqlite_enable_remote_pushdown = true
+
+statement ok
+ATTACH '{TEST_DIR}/rp_cte_shadowing.db' AS s (TYPE SQLITE)
+
+statement ok
+FROM sqlite_query(l, 'CREATE TABLE b(i INTEGER)')
+
+statement ok
+FROM sqlite_query(l, 'CREATE TABLE a(i INTEGER)')
+
+statement ok
+FROM sqlite_query(l, 'INSERT INTO b VALUES (1), (2), (3), (4), (5)')
+
+statement ok
+FROM sqlite_query(l, 'INSERT INTO a VALUES (7), (8)')
+
+foreach db l s
+
+# a body without FROM
+query I
+WITH b AS (SELECT 42 AS i) SELECT count(*) FROM {db}.b
+----
+5
+
+query I
+WITH b AS (SELECT 42 AS i) SELECT count(*) FROM b
+----
+1
+
+# a body with FROM
+query I
+WITH b AS (SELECT i FROM {db}.a) SELECT count(*) FROM {db}.b
+----
+5
+
+query I
+WITH b AS (SELECT i FROM {db}.a) SELECT count(*) FROM b
+----
+2
+
+query II
+WITH b AS (SELECT i FROM {db}.a) SELECT x.i, y.i FROM b x, {db}.b y WHERE y.i = 1 ORDER BY 1
+----
+7	1
+8	1
+
+endloop
+
+# the bodies read the table they shadow
+# TODO: also run this with s once Robinho-MR/duckdb#514 is in the deps: when the query is not pushed down, DuckDB
+# reads the table as a reference of the CTE to itself and raises a binder error ("Circular reference to CTE")
+query I
+WITH b AS (SELECT 0 AS i UNION ALL SELECT i + 1 FROM l.b WHERE i < 3) SELECT i FROM b ORDER BY i
+----
+0
+2
+3
+
+query I
+WITH b AS (SELECT i * 10 AS i FROM l.b) SELECT sum(i) FROM b
+----
+150

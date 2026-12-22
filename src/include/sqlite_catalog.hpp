@@ -89,6 +89,7 @@ public:
 	SQLiteTable(SQLiteSchema &schema, const VirtualTableInfo &info, SQLiteTableInfo table_info, bool all_varchar);
 
 	void BindScan(ScanBindInput &input) override;
+	std::optional<idx_t> GetCardinality(CardinalityInput &input) override;
 	std::unique_ptr<VirtualTableModification> BeginModification(ModifyBeginInput &input) override;
 
 	const SQLiteTableInfo &GetInfo() const {
