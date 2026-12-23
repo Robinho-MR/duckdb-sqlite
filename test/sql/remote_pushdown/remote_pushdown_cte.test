@@ -160,12 +160,11 @@ USE memory
 
 endloop
 
-# TODO: check that this is not pushed down once Robinho-MR/duckdb#514 is in the deps - until then DuckDB raises a
-# binder error ("Circular reference to CTE") for it when it is not pushed down
-# query II
-# EXPLAIN WITH b AS (SELECT 0 AS i UNION ALL SELECT i + 1 FROM s.b WHERE i < 3) SELECT i FROM b
-# ----
-# physical_plan	<!REGEX>:(?s).*Sqlite Query.*
+# the body reads the table b, the query is not pushed down
+query II
+EXPLAIN WITH b AS (SELECT 0 AS i UNION ALL SELECT i + 1 FROM s.b WHERE i < 3) SELECT i FROM b
+----
+physical_plan	<!REGEX>:(?s).*Sqlite Query.*
 
 # USING KEY is DuckDB-specific
 query II

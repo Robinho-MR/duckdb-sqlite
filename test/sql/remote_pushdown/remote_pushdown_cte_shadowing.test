@@ -58,16 +58,18 @@ WITH b AS (SELECT i FROM {db}.a) SELECT x.i, y.i FROM b x, {db}.b y WHERE y.i = 
 endloop
 
 # the bodies read the table they shadow
-# TODO: also run this with s once Robinho-MR/duckdb#514 is in the deps: when the query is not pushed down, DuckDB
-# reads the table as a reference of the CTE to itself and raises a binder error ("Circular reference to CTE")
+foreach db l s
+
 query I
-WITH b AS (SELECT 0 AS i UNION ALL SELECT i + 1 FROM l.b WHERE i < 3) SELECT i FROM b ORDER BY i
+WITH b AS (SELECT 0 AS i UNION ALL SELECT i + 1 FROM {db}.b WHERE i < 3) SELECT i FROM b ORDER BY i
 ----
 0
 2
 3
 
 query I
-WITH b AS (SELECT i * 10 AS i FROM l.b) SELECT sum(i) FROM b
+WITH b AS (SELECT i * 10 AS i FROM {db}.b) SELECT sum(i) FROM b
 ----
 150
+
+endloop
