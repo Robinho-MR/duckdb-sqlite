@@ -513,6 +513,20 @@ std::string WriteOptionallyQuoted(const std::string &name) {
 	return name;
 }
 
+//! Whether the (lower case) declared type is TIME or TIME(p)
+static bool IsTimeType(const std::string &sqlite_type) {
+	if (sqlite_type.compare(0, 4, "time") != 0) {
+		return false;
+	}
+	auto precision = sqlite_type.substr(4);
+	auto begin = precision.find_first_not_of(" \t\n\r");
+	if (begin == std::string::npos) {
+		return true;
+	}
+	precision = precision.substr(begin, precision.find_last_not_of(" \t\n\r") - begin + 1);
+	return precision.front() == '(' && precision.back() == ')';
+}
+
 SQLiteColumnKind TypeToKind(const std::string &sqlite_type) {
 	// https://www.sqlite.org/datatype3.html#determination_of_column_affinity
 	if (Contains(sqlite_type, "int") || Contains(sqlite_type, "bool")) {
@@ -530,6 +544,9 @@ SQLiteColumnKind TypeToKind(const std::string &sqlite_type) {
 	// NUMERIC affinity can hold every storage class: a few extra rules keep the common types typed
 	if (sqlite_type == "date") {
 		return SQLiteColumnKind::DATE;
+	}
+	if (IsTimeType(sqlite_type)) {
+		return SQLiteColumnKind::TIME;
 	}
 	if (Contains(sqlite_type, "time")) {
 		return SQLiteColumnKind::TIMESTAMP;
@@ -560,6 +577,8 @@ const char *KindToTypeName(SQLiteColumnKind kind) {
 		return "DATE";
 	case SQLiteColumnKind::TIMESTAMP:
 		return "TIMESTAMP";
+	case SQLiteColumnKind::TIME:
+		return "TIME";
 	default:
 		return "VARCHAR";
 	}

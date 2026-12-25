@@ -54,7 +54,7 @@ struct SQLiteOpenOptions {
 };
 
 //! How the values of a column are read from SQLite
-enum class SQLiteColumnKind : uint8_t { BIGINT, DOUBLE, VARCHAR, BLOB, DATE, TIMESTAMP };
+enum class SQLiteColumnKind : uint8_t { BIGINT, DOUBLE, VARCHAR, BLOB, DATE, TIMESTAMP, TIME };
 
 struct SQLiteColumnInfo {
 	std::string name;

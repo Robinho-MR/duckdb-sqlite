@@ -242,6 +242,32 @@ Value ReadTemporal(Factory &factory, sqlite3_stmt *stmt, int col, int storage_cl
 }
 
 //! The text of a value as sqlite_query of a typed VARCHAR column reads it
+std::string TypedValueText(Factory &factory, sqlite3_stmt *stmt, int col, int storage_class);
+
+//! A TIME stored as text (HH:MM[:SS[.SSS]], of a text with a date its time of day), integer or float (seconds since
+//! midnight)
+duckdb::cxx::dtime_t ReadTime(Factory &factory, sqlite3_stmt *stmt, int col, int storage_class) {
+	switch (storage_class) {
+	case SQLITE_INTEGER:
+	case SQLITE_FLOAT: {
+		auto seconds = sqlite3_column_double(stmt, col);
+		if (!(seconds >= 0 && seconds <= 86400.0)) {
+			ThrowError(ErrorCode::CONVERSION,
+			           "time field value out of range: " + TypedValueText(factory, stmt, col, storage_class) +
+			               " seconds, expected a value between 0 and 86400");
+		}
+		return duckdb::cxx::dtime_t {
+		    static_cast<int64_t>(std::nearbyint(seconds * static_cast<double>(MICROS_PER_SECOND)))};
+	}
+	case SQLITE_TEXT: {
+		auto source = Value::Create(factory, duckdb::cxx::varchar_t(ColumnValueText(stmt, col)));
+		return source.Cast(factory, factory.ParseType("TIME")).Get<duckdb::cxx::dtime_t>();
+	}
+	default:
+		ThrowError(ErrorCode::CONVERSION, "Cannot convert a SQLite BLOB value to TIME");
+	}
+}
+
 std::string TypedValueText(Factory &factory, sqlite3_stmt *stmt, int col, int storage_class) {
 	switch (storage_class) {
 	case SQLITE_INTEGER:
@@ -286,6 +312,9 @@ void ReadTypedValue(Factory &factory, sqlite3_stmt *stmt, int col, int storage_c
 			ThrowError(ErrorCode::CONVERSION, "Cannot convert a SQLite BLOB value to " + type.ToText());
 		}
 		vec.SetValue(row, ReadTemporal(factory, stmt, col, storage_class, id == LogicalTypeId::DATE));
+		return;
+	case LogicalTypeId::TIME:
+		vec.GetDataMutable<duckdb::cxx::dtime_t>()[row] = ReadTime(factory, stmt, col, storage_class);
 		return;
 	case LogicalTypeId::VARCHAR:
 		vec.AssignString(row, TypedValueText(factory, stmt, col, storage_class));
@@ -377,6 +406,9 @@ void ReadColumnValue(Factory &factory, sqlite3_stmt *stmt, int col, SQLiteColumn
 		}
 		break;
 	}
+	case SQLiteColumnKind::TIME:
+		vec.GetDataMutable<duckdb::cxx::dtime_t>()[row] = ReadTime(factory, stmt, col, storage_class);
+		break;
 	case SQLiteColumnKind::BLOB: {
 		auto data = static_cast<const char *>(sqlite3_column_blob(stmt, col));
 		vec.AssignString(row, std::string_view(data ? data : "", sqlite3_column_bytes(stmt, col)));
