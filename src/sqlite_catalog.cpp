@@ -493,6 +493,20 @@ static std::string QuoteKeyColumns(const std::string &constraint) {
 	return RewriteOperators(constraint);
 }
 
+namespace {
+
+//! Executes a CREATE statement; one SQLite cannot prepare is declined, so that COPY FROM DATABASE can skip it
+void ExecuteCreate(SQLiteDB &db, const std::string &sql) {
+	SQLiteStatement stmt;
+	if (!db.TryPrepare(sql, stmt)) {
+		ThrowError(ErrorCode::NOT_IMPLEMENTED, "Failed to execute query: " + db.GetErrorMessage());
+	}
+	stmt.Close();
+	db.Execute(sql);
+}
+
+} // namespace
+
 VirtualTableEntry &SQLiteSchema::CreateTable(TableCreateInput &input) {
 	auto &transaction = Transaction(input);
 	auto name = std::string(input.GetName());
@@ -531,7 +545,7 @@ VirtualTableEntry &SQLiteSchema::CreateTable(TableCreateInput &input) {
 		sql += ", " + QuoteKeyColumns(std::string(input.GetConstraint(i)));
 	}
 	sql += ")";
-	transaction.GetDB().Execute(sql);
+	ExecuteCreate(transaction.GetDB(), sql);
 	transaction.ClearEntry(name);
 	auto entry = transaction.GetEntry(input.GetContext(), name, "table");
 	return entry->Cast<SQLiteTable>();
@@ -549,7 +563,7 @@ VirtualViewEntry &SQLiteSchema::CreateView(ViewCreateInput &input) {
 		sql += ") ";
 	}
 	sql += "AS " + RewriteOperators(std::string(input.GetQuery()));
-	transaction.GetDB().Execute(sql);
+	ExecuteCreate(transaction.GetDB(), sql);
 	transaction.ClearEntry(name);
 	auto entry = transaction.GetEntry(input.GetContext(), name, "view");
 	return entry->Cast<VirtualViewEntry>();
@@ -601,7 +615,7 @@ VirtualIndexEntry *SQLiteSchema::CreateIndex(VirtualTableEntry &table, IndexCrea
 		sql += (i == 0 ? "" : ", ") + RewriteOperators(std::string(input.GetExpression(i)));
 	}
 	sql += ")";
-	transaction.GetDB().Execute(sql);
+	ExecuteCreate(transaction.GetDB(), sql);
 	transaction.ClearEntry(name);
 	try {
 		auto entry = transaction.GetEntry(input.GetContext(), name, "index");
@@ -825,7 +839,7 @@ void SQLiteDatabase::ListSchemas(SchemaListInput &input) {
 }
 
 VirtualSchemaEntry &SQLiteDatabase::CreateSchema(SchemaCreateInput &) {
-	ThrowError(ErrorCode::BINDER, "SQLite databases do not support creating new schemas");
+	ThrowError(ErrorCode::NOT_IMPLEMENTED, "SQLite databases do not support creating new schemas");
 }
 
 void SQLiteDatabase::DropSchema(VirtualSchemaEntry &, SchemaDropInput &) {

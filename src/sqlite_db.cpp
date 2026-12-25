@@ -309,6 +309,10 @@ int64_t SQLiteDB::Execute(const std::string &query) {
 	return Changes();
 }
 
+std::string SQLiteDB::GetErrorMessage() {
+	return sqlite3_errmsg(db);
+}
+
 int64_t SQLiteDB::Changes() {
 	return static_cast<int64_t>(sqlite3_changes64(db));
 }
@@ -375,7 +379,8 @@ SQLiteTableInfo SQLiteDB::GetTableInfo(const std::string &table_name, bool utf8,
 }
 
 std::string SQLiteDB::GetViewSQL(const std::string &view_name) {
-	auto stmt = Prepare("SELECT sql FROM sqlite_master WHERE lower(name)=lower(" + utils::Literal(view_name) + ")");
+	auto stmt = Prepare("SELECT sql FROM sqlite_master WHERE type='view' AND lower(name)=lower(" +
+	                    utils::Literal(view_name) + ")");
 	if (!stmt.Step()) {
 		ThrowError(ErrorCode::CATALOG, "SQLite view \"" + view_name + "\" not found");
 	}

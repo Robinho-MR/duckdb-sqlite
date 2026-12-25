@@ -149,6 +149,8 @@ public:
 	SQLiteStatement Prepare(const std::string &query);
 	//! Runs one or more statements, returns the number of changed rows of the last one
 	int64_t Execute(const std::string &query);
+	//! The message of the last error of the connection
+	std::string GetErrorMessage();
 	int64_t Changes();
 
 	//! The names of the entries of a type ("table", "view" or "index") in sqlite_master
