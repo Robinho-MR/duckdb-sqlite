@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
+#include <utility>
 
 namespace sqlite_scanner {
 
@@ -304,6 +306,42 @@ void SQLiteTransaction::ClearEntries() {
 	entries.clear();
 }
 
+namespace {
+
+//! Marks an entry as being built on this thread. Binding the query of a view can look up its own entry again, e.g. to
+//! list the tables for the error of a table it does not find: that nested lookup does not find the entry.
+class EntryBuildGuard {
+public:
+	EntryBuildGuard(const SQLiteTransaction &transaction, const std::string &key)
+	    : entry(&transaction, key), acquired(Building().insert(entry).second) {
+	}
+	~EntryBuildGuard() {
+		if (acquired) {
+			Building().erase(entry);
+		}
+	}
+	EntryBuildGuard(const EntryBuildGuard &) = delete;
+	EntryBuildGuard &operator=(const EntryBuildGuard &) = delete;
+
+	bool Acquired() const {
+		return acquired;
+	}
+
+private:
+	using BuildingEntry = std::pair<const SQLiteTransaction *, std::string>;
+
+	static std::set<BuildingEntry> &Building() {
+		thread_local std::set<BuildingEntry> building;
+		return building;
+	}
+
+private:
+	BuildingEntry entry;
+	bool acquired;
+};
+
+} // namespace
+
 VirtualCatalogEntry *SQLiteTransaction::GetEntry(Context &context, const std::string &name, const char *expected_type) {
 	Connect(context);
 	auto key = utils::Lower(name);
@@ -322,6 +360,10 @@ VirtualCatalogEntry *SQLiteTransaction::GetEntry(Context &context, const std::st
 	bool is_index = type == "index";
 	if (is_index != (std::string(expected_type) == "index")) {
 		// tables and views share a namespace, indexes have their own
+		return nullptr;
+	}
+	EntryBuildGuard build_guard(*this, key);
+	if (!build_guard.Acquired()) {
 		return nullptr;
 	}
 	auto built = BuildEntry(context, type, stored_name);
