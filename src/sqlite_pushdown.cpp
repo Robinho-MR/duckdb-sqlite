@@ -1463,6 +1463,10 @@ private:
 				keyword = " JOIN ";
 			} else if (join_type == "LEFT") {
 				keyword = " LEFT JOIN ";
+			} else if (join_type == "RIGHT") {
+				keyword = " RIGHT JOIN ";
+			} else if (join_type == "FULL") {
+				keyword = " FULL JOIN ";
 			} else {
 				Decline("a join of type " + join_type);
 			}
@@ -1887,14 +1891,15 @@ private:
 			return WriteConstant(expr);
 		}
 		if (expression_class == "COMPARISON") {
-			static const std::map<std::string, const char *> OPERATORS = {{"COMPARE_EQUAL", "="},
-			                                                              {"COMPARE_NOTEQUAL", "<>"},
-			                                                              {"COMPARE_LESSTHAN", "<"},
-			                                                              {"COMPARE_GREATERTHAN", ">"},
-			                                                              {"COMPARE_LESSTHANOREQUALTO", "<="},
-			                                                              {"COMPARE_GREATERTHANOREQUALTO", ">="},
-			                                                              {"COMPARE_DISTINCT_FROM", "IS NOT"},
-			                                                              {"COMPARE_NOT_DISTINCT_FROM", "IS"}};
+			static const std::map<std::string, const char *> OPERATORS = {
+			    {"COMPARE_EQUAL", "="},
+			    {"COMPARE_NOTEQUAL", "<>"},
+			    {"COMPARE_LESSTHAN", "<"},
+			    {"COMPARE_GREATERTHAN", ">"},
+			    {"COMPARE_LESSTHANOREQUALTO", "<="},
+			    {"COMPARE_GREATERTHANOREQUALTO", ">="},
+			    {"COMPARE_DISTINCT_FROM", "IS DISTINCT FROM"},
+			    {"COMPARE_NOT_DISTINCT_FROM", "IS NOT DISTINCT FROM"}};
 			auto op = OPERATORS.find(type);
 			auto left = expr.Get("left");
 			auto right = expr.Get("right");
@@ -2461,9 +2466,13 @@ private:
 				// DuckDB sums integers into a HUGEINT: the sum does not overflow
 				return {"duckdb_sum(" + distinct_sql + arg.sql + ")", TypeClass::INTEGER, true};
 			}
-			return {"sum(" + distinct_sql + arg.sql + ")", TypeClass::REAL};
+			// SQLite compensates the rounding errors of the additions, DuckDB adds the values one by one
+			return {"duckdb_fsum(" + distinct_sql + arg.sql + ")", TypeClass::REAL};
 		}
-		return {"avg(" + distinct_sql + arg.sql + ")", TypeClass::REAL};
+		if (arg.type == TypeClass::INTEGER) {
+			return {"avg(" + distinct_sql + arg.sql + ")", TypeClass::REAL};
+		}
+		return {"duckdb_favg(" + distinct_sql + arg.sql + ")", TypeClass::REAL};
 	}
 
 private:
@@ -2734,6 +2743,40 @@ struct SumState {
 	bool has_value;
 };
 
+struct FloatSumState {
+	double sum;
+	int64_t count;
+};
+
+//! duckdb_fsum(x) / duckdb_favg(x): the values added up as DOUBLEs one by one, as DuckDB adds them
+void DuckDBFloatSumStep(sqlite3_context *ctx, int, sqlite3_value **argv) {
+	auto type = sqlite3_value_type(argv[0]);
+	if (type == SQLITE_NULL) {
+		return;
+	}
+	auto state = static_cast<FloatSumState *>(sqlite3_aggregate_context(ctx, sizeof(FloatSumState)));
+	if (!state) {
+		sqlite3_result_error_nomem(ctx);
+		return;
+	}
+	if (type != SQLITE_INTEGER && type != SQLITE_FLOAT) {
+		sqlite3_result_error(ctx, "Mismatch Type Error: a value of a numeric column is not a number", -1);
+		return;
+	}
+	state->sum += sqlite3_value_double(argv[0]);
+	state->count++;
+}
+
+template <bool AVG>
+void DuckDBFloatSumFinal(sqlite3_context *ctx) {
+	auto state = static_cast<FloatSumState *>(sqlite3_aggregate_context(ctx, 0));
+	if (!state || state->count == 0) {
+		sqlite3_result_null(ctx);
+		return;
+	}
+	sqlite3_result_double(ctx, AVG ? state->sum / static_cast<double>(state->count) : state->sum);
+}
+
 void DuckDBSumStep(sqlite3_context *ctx, int, sqlite3_value **argv) {
 	auto state = static_cast<SumState *>(sqlite3_aggregate_context(ctx, sizeof(SumState)));
 	if (!state) {
@@ -2787,6 +2830,10 @@ void RegisterPushdownFunctions(sqlite3 *db) {
 	sqlite3_create_function(db, "duckdb_multiply", 2, flags, nullptr, DuckDBMultiply, nullptr, nullptr);
 	sqlite3_create_function(db, "duckdb_like", 2, flags, nullptr, DuckDBLike, nullptr, nullptr);
 	sqlite3_create_function(db, "duckdb_sum", 1, flags, nullptr, nullptr, DuckDBSumStep, DuckDBSumFinal);
+	sqlite3_create_function(db, "duckdb_fsum", 1, flags, nullptr, nullptr, DuckDBFloatSumStep,
+	                        DuckDBFloatSumFinal<false>);
+	sqlite3_create_function(db, "duckdb_favg", 1, flags, nullptr, nullptr, DuckDBFloatSumStep,
+	                        DuckDBFloatSumFinal<true>);
 	sqlite3_create_function(db, "duckdb_divide", 2, flags, nullptr, DuckDBDivide, nullptr, nullptr);
 	sqlite3_create_function(db, "duckdb_negate", 1, flags, nullptr, DuckDBNegate, nullptr, nullptr);
 	sqlite3_create_function(db, "duckdb_length", 1, flags, nullptr, DuckDBLength, nullptr, nullptr);
