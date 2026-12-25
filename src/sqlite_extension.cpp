@@ -102,6 +102,8 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	    false);
 
 	auto catalog = VirtualCatalog::Create<SQLiteDatabase>(factory, SQLITE_CATALOG_TYPE);
+	// COPY FROM DATABASE skips the entries SQLite cannot store, with a warning for each
+	catalog.SetCopyDatabaseSkipUnsupported(true);
 	extension.Register(catalog);
 
 	// DuckLake can keep its metadata in a SQLite database: tell it how, now or once it is loaded

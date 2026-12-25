@@ -1,0 +1,66 @@
+# name: test/sql/storage/attach_view_missing_table.test
+# description: A SQLite view that names a missing table, and lookups that list the entries while it is built
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/attach_view_missing_table.db' AS s (TYPE SQLITE)
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE gone (i INTEGER)')
+
+statement ok
+FROM sqlite_query('s', 'CREATE VIEW v AS SELECT * FROM gone')
+
+statement ok
+FROM sqlite_query('s', 'CREATE TABLE t (i INTEGER)')
+
+statement ok
+FROM sqlite_query('s', 'INSERT INTO t VALUES (1)')
+
+statement ok
+FROM sqlite_query('s', 'DROP TABLE gone')
+
+# binding the query of v does not find "gone": its error lists the tables, which looks up v again
+statement error
+FROM s.v
+----
+no such table
+
+statement error
+FROM s.missing
+----
+Table with name missing does not exist
+
+query I
+FROM s.t
+----
+1
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 's' ORDER BY ALL
+----
+t
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 's' ORDER BY ALL
+----
+v
+
+# a new connection builds the entries again
+statement ok
+DETACH s
+
+statement ok
+ATTACH '{TEST_DIR}/attach_view_missing_table.db' AS s (TYPE SQLITE)
+
+statement error
+FROM s.missing
+----
+Table with name missing does not exist
+
+statement error
+FROM s.v
+----
+no such table

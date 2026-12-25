@@ -87,7 +87,7 @@ ALTER TABLE s1.test2 ADD COLUMN IF NOT EXISTS i INTEGER
 statement error
 ALTER TABLE s1.test2 ALTER COLUMN i DROP NOT NULL
 ----
-This ALTER TABLE is not supported
+Unsupported ALTER TABLE type
 
 # rename column does not exist
 statement error

@@ -41,10 +41,20 @@ struct JSONValue {
 	static JSONValue Parse(std::string_view json);
 };
 
-//! Translates a query DuckDB offers for pushdown (as the JSON of its query node) to SQLite's dialect. Returns false,
-//! with the reason, when the query uses something that cannot be translated faithfully.
+//! A query or a modification DuckDB offered for pushdown, in SQLite's dialect
+struct PushdownTranslation {
+	std::string sql;
+	//! Whether it is an INSERT, UPDATE or DELETE
+	bool modifies = false;
+	//! The names and DuckDB types of the columns of a modification's RETURNING clause, empty without one
+	std::vector<std::string> returning_names;
+	std::vector<std::string> returning_types;
+};
+
+//! Translates a query or a modification DuckDB offers for pushdown (as the JSON of its query node) to SQLite's
+//! dialect. Returns false, with the reason, when it uses something that cannot be translated faithfully.
 bool TranslatePushdownQuery(duckdb::cxx::Context &context, SQLiteTransaction &transaction, std::string_view json,
-                            std::string &sql, std::string &reason);
+                            PushdownTranslation &result, std::string &reason);
 
 //! Registers the functions the translated queries call on a connection
 void RegisterPushdownFunctions(sqlite3 *db);

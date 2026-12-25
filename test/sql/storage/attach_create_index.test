@@ -28,7 +28,7 @@ SELECT * FROM s.test WHERE i=2
 statement error
 DROP INDEX i_index;
 ----
-s.i_index
+Index with name i_index does not exist
 
 statement ok
 DROP INDEX s.i_index;

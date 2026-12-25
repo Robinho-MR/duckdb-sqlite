@@ -1,0 +1,62 @@
+# name: test/sql/storage/attach_index_table_namespace.test
+# description: An index that is known to the transaction is not found as a table of the same name, and vice versa
+# group: [storage]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/attach_index_table_namespace.db' AS s (TYPE SQLITE)
+
+statement ok
+CREATE TABLE s.t (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE INDEX shared_name ON s.t (i)
+
+statement error
+FROM s.shared_name
+----
+Table with name shared_name does not exist
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CREATE INDEX shared_name ON s.t (i)
+
+statement error
+CREATE TABLE s.shared_name (i INTEGER)
+----
+there is already an index named shared_name
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE s.other_name (i INTEGER)
+
+statement error
+DROP INDEX s.other_name
+----
+Index with name other_name does not exist
+
+statement ok
+ROLLBACK
+
+query I
+SELECT index_name FROM duckdb_indexes() WHERE database_name = 's'
+----
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 's' ORDER BY ALL
+----
+t

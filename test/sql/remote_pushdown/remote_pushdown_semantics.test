@@ -149,6 +149,46 @@ SELECT COUNT(*) FROM s."we""ird" WHERE "col""umn" = 'it''s'
 ----
 1
 
+# floating point numbers are added up one by one, as DuckDB adds them: SQLite compensates the rounding errors of sum()
+# and avg()
+statement ok
+CALL sqlite_query('s', 'CREATE TABLE nm (id INTEGER PRIMARY KEY, r REAL)')
+
+statement ok
+CALL sqlite_query('s', 'INSERT INTO nm VALUES (1, 1.0), (2, 2.0), (3, 3.0), (4, 1e300), (5, 4.0), (6, -1e300), (7, 5.5), (8, NULL)')
+
+query II
+EXPLAIN SELECT sum(r), avg(r) FROM s.nm
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*duckdb_fsum\(.*duckdb_favg\(.*
+
+query II
+SELECT sum(r), avg(r) FROM s.nm
+----
+5.5	0.7857142857142857
+
+query II
+SELECT sum(r) FILTER (WHERE id <> 7), sum(DISTINCT r) FILTER (WHERE abs(r) < 10) FROM s.nm
+----
+0.0	15.5
+
+query III
+SELECT id % 2, sum(r), avg(r) FROM s.nm GROUP BY 1 ORDER BY 1
+----
+0	0.0	0.0
+1	13.5	3.375
+
+# IS [NOT] DISTINCT FROM
+query II
+EXPLAIN SELECT id FROM s.nm WHERE r IS NOT DISTINCT FROM 2.0 OR r IS DISTINCT FROM r
+----
+physical_plan	<REGEX>:(?s).*Sqlite Query.*IS NOT DISTINCT FROM.*IS DISTINCT FROM.*
+
+query I
+SELECT id FROM s.nm WHERE r IS NOT DISTINCT FROM 2.0 OR r IS DISTINCT FROM r ORDER BY id
+----
+2
+
 # sqlite_all_varchar reads every column as VARCHAR: queries are not pushed down
 statement ok
 SET sqlite_all_varchar = true

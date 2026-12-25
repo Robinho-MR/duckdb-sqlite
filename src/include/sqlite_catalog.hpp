@@ -30,8 +30,8 @@ public:
 	SQLiteTransaction(SQLiteDatabase &database, bool read_only);
 	~SQLiteTransaction() override;
 
-	void Commit() override;
-	void Rollback() override;
+	void Commit(Context &context) override;
+	void Rollback(Context &context) override;
 
 	//! The connection of the transaction, opened and begun on first use
 	//! Opens the connection of the transaction, unless it is open. A remote database is read through the file system
@@ -79,8 +79,9 @@ public:
 	void DropView(VirtualViewEntry &view, ViewDropInput &input) override;
 	VirtualIndexEntry *FindIndex(IndexFindInput &input) override;
 	void ListIndexes(IndexListInput &input) override;
-	VirtualIndexEntry *CreateIndex(IndexCreateInput &input) override;
+	VirtualIndexEntry *CreateIndex(VirtualTableEntry &table, IndexCreateInput &input) override;
 	void DropIndex(VirtualIndexEntry &index, IndexDropInput &input) override;
+	void AlterTable(VirtualTableEntry &table, TableAlterInput &input) override;
 };
 
 class SQLiteTable final : public VirtualTableEntry {
@@ -88,8 +89,8 @@ public:
 	SQLiteTable(SQLiteSchema &schema, const VirtualTableInfo &info, SQLiteTableInfo table_info, bool all_varchar);
 
 	void BindScan(ScanBindInput &input) override;
+	std::optional<idx_t> GetCardinality(CardinalityInput &input) override;
 	std::unique_ptr<VirtualTableModification> BeginModification(ModifyBeginInput &input) override;
-	void Alter(AlterInput &input) override;
 
 	const SQLiteTableInfo &GetInfo() const {
 		return table_info;

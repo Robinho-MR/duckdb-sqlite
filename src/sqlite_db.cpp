@@ -309,6 +309,10 @@ int64_t SQLiteDB::Execute(const std::string &query) {
 	return Changes();
 }
 
+std::string SQLiteDB::GetErrorMessage() {
+	return sqlite3_errmsg(db);
+}
+
 int64_t SQLiteDB::Changes() {
 	return static_cast<int64_t>(sqlite3_changes64(db));
 }
@@ -364,6 +368,7 @@ SQLiteTableInfo SQLiteDB::GetTableInfo(const std::string &table_name, bool utf8,
 			column.sqlite_default = stmt.GetText(4);
 		}
 		column.primary_key = static_cast<int>(stmt.GetInt64(5));
+		column.integer_primary_key = column.primary_key > 0 && sqlite_type == "integer";
 		result.columns.push_back(std::move(column));
 	}
 	if (result.columns.empty()) {
@@ -374,7 +379,8 @@ SQLiteTableInfo SQLiteDB::GetTableInfo(const std::string &table_name, bool utf8,
 }
 
 std::string SQLiteDB::GetViewSQL(const std::string &view_name) {
-	auto stmt = Prepare("SELECT sql FROM sqlite_master WHERE lower(name)=lower(" + utils::Literal(view_name) + ")");
+	auto stmt = Prepare("SELECT sql FROM sqlite_master WHERE type='view' AND lower(name)=lower(" +
+	                    utils::Literal(view_name) + ")");
 	if (!stmt.Step()) {
 		ThrowError(ErrorCode::CATALOG, "SQLite view \"" + view_name + "\" not found");
 	}
@@ -512,6 +518,20 @@ std::string WriteOptionallyQuoted(const std::string &name) {
 	return name;
 }
 
+//! Whether the (lower case) declared type is TIME or TIME(p)
+static bool IsTimeType(const std::string &sqlite_type) {
+	if (sqlite_type.compare(0, 4, "time") != 0) {
+		return false;
+	}
+	auto precision = sqlite_type.substr(4);
+	auto begin = precision.find_first_not_of(" \t\n\r");
+	if (begin == std::string::npos) {
+		return true;
+	}
+	precision = precision.substr(begin, precision.find_last_not_of(" \t\n\r") - begin + 1);
+	return precision.front() == '(' && precision.back() == ')';
+}
+
 SQLiteColumnKind TypeToKind(const std::string &sqlite_type) {
 	// https://www.sqlite.org/datatype3.html#determination_of_column_affinity
 	if (Contains(sqlite_type, "int") || Contains(sqlite_type, "bool")) {
@@ -529,6 +549,9 @@ SQLiteColumnKind TypeToKind(const std::string &sqlite_type) {
 	// NUMERIC affinity can hold every storage class: a few extra rules keep the common types typed
 	if (sqlite_type == "date") {
 		return SQLiteColumnKind::DATE;
+	}
+	if (IsTimeType(sqlite_type)) {
+		return SQLiteColumnKind::TIME;
 	}
 	if (Contains(sqlite_type, "time")) {
 		return SQLiteColumnKind::TIMESTAMP;
@@ -559,6 +582,8 @@ const char *KindToTypeName(SQLiteColumnKind kind) {
 		return "DATE";
 	case SQLiteColumnKind::TIMESTAMP:
 		return "TIMESTAMP";
+	case SQLiteColumnKind::TIME:
+		return "TIME";
 	default:
 		return "VARCHAR";
 	}
