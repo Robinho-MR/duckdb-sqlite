@@ -340,16 +340,23 @@ private:
 	bool acquired;
 };
 
+//! The cached entry, unless it is in the other namespace: tables and views share one, indexes have their own
+VirtualCatalogEntry *InNamespace(VirtualCatalogEntry *entry, bool expect_index) {
+	bool is_index = dynamic_cast<VirtualIndexEntry *>(entry) != nullptr;
+	return is_index == expect_index ? entry : nullptr;
+}
+
 } // namespace
 
 VirtualCatalogEntry *SQLiteTransaction::GetEntry(Context &context, const std::string &name, const char *expected_type) {
 	Connect(context);
 	auto key = utils::Lower(name);
+	bool expect_index = std::string(expected_type) == "index";
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		auto entry = entries.find(key);
 		if (entry != entries.end()) {
-			return entry->second;
+			return InNamespace(entry->second, expect_index);
 		}
 	}
 	std::string type;
@@ -358,7 +365,7 @@ VirtualCatalogEntry *SQLiteTransaction::GetEntry(Context &context, const std::st
 		return nullptr;
 	}
 	bool is_index = type == "index";
-	if (is_index != (std::string(expected_type) == "index")) {
+	if (is_index != expect_index) {
 		// tables and views share a namespace, indexes have their own
 		return nullptr;
 	}
@@ -371,7 +378,7 @@ VirtualCatalogEntry *SQLiteTransaction::GetEntry(Context &context, const std::st
 	auto entry = entries.find(key);
 	if (entry != entries.end()) {
 		// another thread built it in the meantime
-		return entry->second;
+		return InNamespace(entry->second, expect_index);
 	}
 	owned_entries.push_back(std::move(built));
 	entries[key] = owned_entries.back().get();
